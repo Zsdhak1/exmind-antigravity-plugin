@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "bridge": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/dist/bridge.cjs",
+        "--data-dir=${PLUGIN_DATA}",
+        "--exmind-port=47831"
+      ]
+    }
+  }
+}

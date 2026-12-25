@@ -1,0 +1,49 @@
+{
+  "exmind-sync-hooks": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node hooks/exmind-hook.mjs",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node hooks/exmind-hook.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "call_mcp_tool|edit_file|write_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node hooks/exmind-hook.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node hooks/exmind-hook.mjs",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node hooks/exmind-hook.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}
