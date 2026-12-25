@@ -9,6 +9,7 @@ import {
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
+import { createConversationTitleResolver } from './conversation-title.mjs';
 import { createExMindClient, resolveDefaultExMindDataDir } from './exmind-client.mjs';
 import { createStateStore } from './state-store.mjs';
 
@@ -53,6 +54,21 @@ function parseArgs(argv) {
 const { dataDir, exmindPort, exmindDataDir } = parseArgs(process.argv.slice(2));
 const store = createStateStore(dataDir);
 const exmind = createExMindClient({ port: exmindPort, exmindDataDir });
+const titleResolver = createConversationTitleResolver({ dataDir });
+
+async function resolveSessionTitleFor(conversationId, explicitTitle = '') {
+  const cleanExplicit = typeof explicitTitle === 'string' ? explicitTitle.trim() : '';
+  if (cleanExplicit) {
+    titleResolver.seed(conversationId, cleanExplicit);
+    return cleanExplicit;
+  }
+  if (!conversationId) return '';
+  const session = store.getSessionState(conversationId);
+  return await titleResolver.resolve(conversationId, session?.sessionTitle || '', {
+    transcriptPath: session?.transcriptPath || '',
+    artifactDirectoryPath: session?.artifactDirectoryPath || '',
+  });
+}
 
 function readSidebarHtml() {
   const overridePath = (process.env.EXMIND_APP_HTML || '').trim();
@@ -100,6 +116,7 @@ function persistSyncedBinding(sessionId, toolName, args, res, { syncAction = too
     projectId: res?.projectId || args?.projectId || null,
     sheetId: res?.sheetId || args?.sheetId || null,
     primaryNodeId: res?.nodeId || args?.nodeId || null,
+    sessionTitle: res?.harness?.sessionTitle || args?.sessionTitle || undefined,
     status: res?.harness?.status || args?.status || null,
     summary: res?.harness?.summary || args?.summary || null,
     workspacePath: args?.workspacePath || undefined,
@@ -130,8 +147,13 @@ async function resolveBindingContext({ conversationId, projectId, sheetId }) {
     if (!targetSheetId && wsDefault.sheetId) targetSheetId = wsDefault.sheetId;
   }
 
+  const conversationTitle = resolvedConvId
+    ? await resolveSessionTitleFor(resolvedConvId, session?.sessionTitle || '')
+    : '';
+
   return {
     conversationId: resolvedConvId,
+    conversationTitle,
     workspacePath,
     wsDefault,
     binding,
@@ -154,6 +176,7 @@ function makeBaseViewState(ctx, outbox, governance, overrides = {}) {
     sseConnected: false,
     port: exmindPort,
     conversationId: ctx.conversationId,
+    conversationTitle: ctx.conversationTitle || '',
     workspacePath: ctx.workspacePath,
     bindingMode: ctx.bindingMode,
     binding: ctx.binding,
@@ -340,7 +363,10 @@ function toolDefinitions() {
           forceTakeover: { type: 'boolean' },
           harnessName: { type: 'string' },
           sessionId: { type: 'string' },
-          sessionTitle: { type: 'string' },
+          sessionTitle: {
+            type: 'string',
+            description: '人类可读的对话/任务标题（强烈建议填写，留空时插件将自动提取会话标题或首条提问）',
+          },
           status: { type: 'string', enum: ['running', 'waiting', 'done', 'error', 'idle'] },
           summary: { type: 'string' },
           workspacePath: { type: 'string' },
@@ -363,7 +389,10 @@ function toolDefinitions() {
           expectedRevision: { type: 'integer' },
           harnessName: { type: 'string' },
           sessionId: { type: 'string' },
-          sessionTitle: { type: 'string' },
+          sessionTitle: {
+            type: 'string',
+            description: '人类可读的对话/任务标题（强烈建议填写，留空时插件将自动提取会话标题或首条提问）',
+          },
           status: { type: 'string', enum: ['running', 'waiting', 'done', 'error', 'idle'] },
           summary: { type: 'string' },
           todos: { type: 'array', items: { type: 'object' } },
@@ -630,6 +659,14 @@ function toolDefinitions() {
 async function handleProxiedWrite(toolName, rawArgs) {
   const resolvedArgs = resolveTargetFromSession(rawArgs);
   const sessionId = resolveConversationId(resolvedArgs.sessionId);
+  if (
+    (toolName === 'bind_harness_session' || toolName === 'update_harness_todos') &&
+    sessionId &&
+    (typeof resolvedArgs.sessionTitle !== 'string' || !resolvedArgs.sessionTitle.trim())
+  ) {
+    const autoTitle = await resolveSessionTitleFor(sessionId);
+    if (autoTitle) resolvedArgs.sessionTitle = autoTitle;
+  }
   const res = await exmind.callMcpTool(toolName, resolvedArgs);
 
   if (res.ok !== false) {
@@ -829,12 +866,21 @@ const toolHandlers = {
     return asToolResponse({ ok: true, remainingCount: next.length, entries: next });
   },
 
-  app_list_conversations: async () =>
-    asToolResponse({
+  app_list_conversations: async () => {
+    const sessions = store.listSessions();
+    const enriched = await Promise.all(
+      sessions.map(async (s, idx) => {
+        if (s.sessionTitle || idx >= 10) return s;
+        const resolved = await resolveSessionTitleFor(s.conversationId, '');
+        return resolved ? { ...s, sessionTitle: resolved } : s;
+      }),
+    );
+    return asToolResponse({
       ok: true,
       activeConversationId: store.getActiveSession()?.conversationId || '',
-      sessions: store.listSessions(),
-    }),
+      sessions: enriched,
+    });
+  },
 
   app_bind_conversation: async (rawArgs) => {
     const conversationId = String(rawArgs.conversationId || '').trim();
@@ -842,13 +888,14 @@ const toolHandlers = {
     if (!conversationId || !nodeId) {
       return asToolResponse({ ok: false, error: '缺少 conversationId 或 nodeId' }, true);
     }
+    const sessionTitle = await resolveSessionTitleFor(conversationId, rawArgs.sessionTitle || '');
     const bindArgs = {
       ...(rawArgs.projectId ? { projectId: rawArgs.projectId } : {}),
       ...(rawArgs.sheetId ? { sheetId: rawArgs.sheetId } : {}),
       nodeId,
       harnessName: 'Antigravity',
       sessionId: conversationId,
-      ...(rawArgs.sessionTitle ? { sessionTitle: rawArgs.sessionTitle } : {}),
+      ...(sessionTitle ? { sessionTitle } : {}),
       ...(rawArgs.workspacePath ? { workspacePath: rawArgs.workspacePath } : {}),
       status: 'running',
       ...(rawArgs.forceTakeover ? { forceTakeover: true } : {}),

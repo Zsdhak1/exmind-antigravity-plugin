@@ -77,6 +77,7 @@ export function createStateStore(dataDir) {
     if (!data && !hookData) return null;
     return {
       conversationId: data?.conversationId || hookData?.conversationId || conversationId,
+      sessionTitle: data?.sessionTitle || data?.binding?.sessionTitle || hookData?.sessionTitle || '',
       workspacePaths:
         Array.isArray(data?.workspacePaths) && data.workspacePaths.length > 0
           ? data.workspacePaths
@@ -84,6 +85,7 @@ export function createStateStore(dataDir) {
             ? hookData.workspacePaths
             : [],
       artifactDirectoryPath: data?.artifactDirectoryPath || hookData?.artifactDirectoryPath || '',
+      transcriptPath: hookData?.transcriptPath || '',
       startedAt: data?.startedAt || hookData?.startedAt || null,
       lastSeenAt: data?.lastSeenAt || hookData?.lastSeenAt || null,
       lastSyncAt: data?.lastSyncAt || null,
@@ -113,12 +115,19 @@ export function createStateStore(dataDir) {
       }
     }
 
+    const nextSessionTitle =
+      (typeof bindingUpdate.sessionTitle === 'string' && bindingUpdate.sessionTitle.trim()) ||
+      prevBinding.sessionTitle ||
+      existingRaw?.sessionTitle ||
+      null;
+
     const nextBinding = {
       projectId: bindingUpdate.projectId ?? prevBinding.projectId ?? null,
       projectName: bindingUpdate.projectName ?? prevBinding.projectName ?? null,
       sheetId: bindingUpdate.sheetId ?? prevBinding.sheetId ?? null,
       sheetTitle: bindingUpdate.sheetTitle ?? prevBinding.sheetTitle ?? null,
       primaryNodeId: bindingUpdate.primaryNodeId ?? prevBinding.primaryNodeId ?? null,
+      sessionTitle: nextSessionTitle,
       status: bindingUpdate.status ?? prevBinding.status ?? null,
       summary: bindingUpdate.summary ?? prevBinding.summary ?? null,
       allTodosDone:
@@ -136,6 +145,7 @@ export function createStateStore(dataDir) {
 
     const next = {
       conversationId,
+      sessionTitle: nextSessionTitle,
       workspacePaths: nextWs,
       startedAt: existingRaw?.startedAt || nowIso,
       lastSeenAt: nowIso,
@@ -188,6 +198,7 @@ export function createStateStore(dataDir) {
         const curSeen = String(data.lastSeenAt || '');
         merged.set(data.conversationId, {
           conversationId: data.conversationId,
+          sessionTitle: data.sessionTitle || data.binding?.sessionTitle || prev?.sessionTitle || '',
           workspacePaths: ws,
           binding: isHookDir
             ? prev?.binding || null

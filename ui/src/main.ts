@@ -504,7 +504,11 @@ function renderSessionPopover() {
   for (const sess of sessionsList) {
     const item = el('button', `session-item${sess.conversationId === currentId ? ' active' : ''}`);
     item.type = 'button';
-    const left = el('span', 'session-id', `${sess.conversationId.slice(0, 12)}…`);
+    const titleLabel = sess.sessionTitle?.trim() || `${sess.conversationId.slice(0, 12)}…`;
+    item.title = sess.sessionTitle?.trim()
+      ? `${sess.sessionTitle.trim()} (${sess.conversationId})`
+      : sess.conversationId;
+    const left = el('span', 'session-id', titleLabel);
     const right = el(
       'span',
       'muted',
@@ -945,6 +949,7 @@ async function bindConversationToNode(node: SnapshotNode, forceTakeover: boolean
         projectId: snap.projectId,
         sheetId: snap.sheetId,
         nodeId: node.id,
+        sessionTitle: state.conversationTitle || undefined,
         workspacePath: state.workspacePath || undefined,
         forceTakeover,
       },

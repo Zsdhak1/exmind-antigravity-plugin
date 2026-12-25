@@ -91,6 +91,7 @@ export interface ConversationBinding {
   sheetId?: string | null;
   sheetTitle?: string | null;
   primaryNodeId?: string | null;
+  sessionTitle?: string | null;
   relatedNodeIds?: string[];
   status?: string | null;
   summary?: string | null;
@@ -99,6 +100,7 @@ export interface ConversationBinding {
 
 export interface SessionSummary {
   conversationId: string;
+  sessionTitle?: string | null;
   workspacePaths: string[];
   binding: ConversationBinding | null;
   startedAt: string | null;
@@ -116,6 +118,7 @@ export interface ViewState {
   error?: string;
   errorCode?: string;
   conversationId?: string;
+  conversationTitle?: string;
   workspacePath?: string;
   bindingMode?: 'bound' | 'workspace_default' | 'preview_unbound';
   binding?: ConversationBinding | null;

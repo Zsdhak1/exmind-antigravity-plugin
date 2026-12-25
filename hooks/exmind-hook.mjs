@@ -6,6 +6,11 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  extractTitleFromTranscript,
+  fetchConversationTitle,
+  normalizeTitle,
+} from '../src/conversation-title.mjs';
+import {
   findWorkspaceDefaultInMap,
   readGovernanceSettings,
   readJsonSafe,
@@ -58,6 +63,32 @@ function readHookState(dataDir, conversationId) {
   return readJsonSafe(filePath, null);
 }
 
+async function resolveHookSessionTitle(
+  dataDir,
+  conversationId,
+  existingHookState,
+  { transcriptPath = '', artifactDirectoryPath = '', lastUserInput = '' } = {},
+) {
+  const existing =
+    typeof existingHookState?.sessionTitle === 'string'
+      ? existingHookState.sessionTitle.trim()
+      : '';
+  if (existing) return existing;
+
+  const fromApi = await fetchConversationTitle(conversationId, { timeoutMs: 400 });
+  if (fromApi) return fromApi;
+
+  const fromTranscript = extractTitleFromTranscript({
+    transcriptPath: transcriptPath || existingHookState?.transcriptPath || '',
+    artifactDirectoryPath: artifactDirectoryPath || existingHookState?.artifactDirectoryPath || '',
+    dataDir,
+    conversationId,
+  });
+  if (fromTranscript) return fromTranscript;
+
+  return normalizeTitle(lastUserInput, 36);
+}
+
 function getEffectiveWriteOps(hookState, syncSeq) {
   if (!hookState) return 0;
   const baseline = typeof hookState.writeBaselineSyncSeq === 'number' ? hookState.writeBaselineSyncSeq : 0;
@@ -75,9 +106,12 @@ function updateHookState(dataDir, conversationId, updater) {
   const nowIso = new Date().toISOString();
   const base = {
     conversationId,
+    sessionTitle: typeof existing.sessionTitle === 'string' ? existing.sessionTitle : '',
     workspacePaths: Array.isArray(existing.workspacePaths) ? existing.workspacePaths : [],
     artifactDirectoryPath:
       typeof existing.artifactDirectoryPath === 'string' ? existing.artifactDirectoryPath : '',
+    transcriptPath:
+      typeof existing.transcriptPath === 'string' ? existing.transcriptPath : '',
     startedAt: typeof existing.startedAt === 'string' ? existing.startedAt : nowIso,
     lastSeenAt: typeof existing.lastSeenAt === 'string' ? existing.lastSeenAt : nowIso,
     writeOpsSinceSync:
@@ -168,6 +202,10 @@ async function main() {
     : [];
   const artifactDirectoryPath =
     typeof payload.artifactDirectoryPath === 'string' ? payload.artifactDirectoryPath : '';
+  const transcriptPath =
+    typeof payload.transcriptPath === 'string' ? payload.transcriptPath : '';
+  const lastUserInput =
+    typeof payload.lastUserInput === 'string' ? payload.lastUserInput : '';
   const toolName =
     payload.toolCall && typeof payload.toolCall.name === 'string' ? payload.toolCall.name : '';
   const toolArgs =
@@ -193,12 +231,24 @@ async function main() {
       return;
     }
 
-    const health = await probeExMindHealth(settings.exmindPort, HEALTH_TIMEOUT_MS);
+    const existingHookState = conversationId ? readHookState(dataDir, conversationId) : null;
+    const [health, resolvedTitle] = await Promise.all([
+      probeExMindHealth(settings.exmindPort, HEALTH_TIMEOUT_MS),
+      conversationId
+        ? resolveHookSessionTitle(dataDir, conversationId, existingHookState, {
+            transcriptPath,
+            artifactDirectoryPath,
+            lastUserInput,
+          })
+        : Promise.resolve(''),
+    ]);
     if (conversationId) {
       updateHookState(dataDir, conversationId, (prev) => ({
         ...prev,
+        sessionTitle: resolvedTitle || prev.sessionTitle,
         workspacePaths: workspacePaths.length > 0 ? workspacePaths : prev.workspacePaths,
         artifactDirectoryPath: artifactDirectoryPath || prev.artifactDirectoryPath,
+        transcriptPath: transcriptPath || prev.transcriptPath,
         startedAt: prev.startedAt || nowIso,
         lastSeenAt: nowIso,
       }));
@@ -233,11 +283,22 @@ async function main() {
         typeof toolArgs.ToolName === 'string' ? toolArgs.ToolName.trim() : '';
       const mcpTarget = mcpToolName ? `${EXMIND_SERVER_NAME}/${mcpToolName}` : EXMIND_SERVER_NAME;
 
+      const existingHookState = conversationId ? readHookState(dataDir, conversationId) : null;
+      const resolvedTitle = conversationId
+        ? await resolveHookSessionTitle(dataDir, conversationId, existingHookState, {
+            transcriptPath,
+            artifactDirectoryPath,
+            lastUserInput,
+          })
+        : '';
+
       if (conversationId) {
         updateHookState(dataDir, conversationId, (prev) => ({
           ...prev,
+          sessionTitle: resolvedTitle || prev.sessionTitle,
           workspacePaths: workspacePaths.length > 0 ? workspacePaths : prev.workspacePaths,
           artifactDirectoryPath: artifactDirectoryPath || prev.artifactDirectoryPath,
+          transcriptPath: transcriptPath || prev.transcriptPath,
           lastSeenAt: nowIso,
           events: [
             ...prev.events,
@@ -278,6 +339,17 @@ async function main() {
             !existingArgs.workspacePath.trim())
         ) {
           existingArgs.workspacePath = workspacePaths[0];
+          mutated = true;
+        }
+
+        if (
+          (mcpToolName === 'bind_harness_session' ||
+            mcpToolName === 'update_harness_todos') &&
+          resolvedTitle &&
+          (typeof existingArgs.sessionTitle !== 'string' ||
+            !existingArgs.sessionTitle.trim())
+        ) {
+          existingArgs.sessionTitle = resolvedTitle;
           mutated = true;
         }
       }

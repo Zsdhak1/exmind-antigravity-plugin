@@ -369,3 +369,105 @@ test('M3 Bridge Governance Tools E2E (settings & quick report status)', async (t
   assert.equal(quickDone.structuredContent.binding.status, 'done');
   assert.ok(reported.some((r) => r.tool === 'report_harness_result' && r.args.markNodeDone === true));
 });
+
+test('M3 Hook Auto-Injects sessionTitle from ConversationService & Preserves Explicit Title', async (t) => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'exmind-m3-title-'));
+  const lsServer = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/product.v1.ConversationService/GetConversation') {
+      assert.equal(req.headers['connect-protocol-version'], '1');
+      assert.equal(req.headers['x-antigravity-csrf-token'], 'csrf-hook');
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ id: 'conv-h1', annotations: { title: 'Hook 自动注入标题' } }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  const lsPort = await new Promise((r) => lsServer.listen(0, '127.0.0.1', () => r(lsServer.address().port)));
+  t.after(async () => {
+    await new Promise((r) => lsServer.close(() => r()));
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  const env = { ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${lsPort}`, ANTIGRAVITY_CSRF_TOKEN: 'csrf-hook' };
+  const autoOut = await runHookAsync(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-h1',
+      workspacePaths: ['G:\\ExMind'],
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: { ServerName: 'exmind_bridge', ToolName: 'bind_harness_session', Arguments: { harnessName: 'Antigravity' } },
+      },
+    },
+    tempDir,
+    env,
+  );
+  assert.equal(autoOut.parsed.decision, 'allow');
+  assert.equal(autoOut.parsed.overwrite?.Arguments?.sessionTitle, 'Hook 自动注入标题');
+  const cached = JSON.parse(readFileSync(join(tempDir, 'hook-state', 'conv-h1.json'), 'utf8'));
+  assert.equal(cached.sessionTitle, 'Hook 自动注入标题');
+
+  const explicitOut = await runHookAsync(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-h1',
+      workspacePaths: ['G:\\ExMind'],
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: {
+          ServerName: 'exmind_bridge',
+          ToolName: 'bind_harness_session',
+          Arguments: { harnessName: 'Antigravity', sessionId: 'conv-h1', workspacePath: 'G:\\ExMind', sessionTitle: '显式自定义标题' },
+        },
+      },
+    },
+    tempDir,
+    env,
+  );
+  assert.deepEqual(explicitOut.parsed, {});
+
+  // Without LS env, Hook falls back to transcriptPath first USER_INPUT, then lastUserInput
+  const noLsEnv = { ANTIGRAVITY_LS_ADDRESS: '', ANTIGRAVITY_CSRF_TOKEN: '' };
+  const transcriptFile = join(tempDir, 'mock-transcript.jsonl');
+  writeFileSync(
+    transcriptFile,
+    `${JSON.stringify({
+      type: 'USER_INPUT',
+      source: 'USER_EXPLICIT',
+      content: '<USER_REQUEST>\n修复插件节点标题回退逻辑\n</USER_REQUEST>',
+    })}\n`,
+    'utf8',
+  );
+  const fromTranscriptOut = await runHookAsync(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-h-tr',
+      transcriptPath: transcriptFile,
+      workspacePaths: ['G:\\ExMind'],
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: { ServerName: 'exmind_bridge', ToolName: 'bind_harness_session', Arguments: { harnessName: 'Antigravity' } },
+      },
+    },
+    tempDir,
+    noLsEnv,
+  );
+  assert.equal(fromTranscriptOut.parsed.overwrite?.Arguments?.sessionTitle, '修复插件节点标题回退逻辑');
+
+  const fromLastInputOut = await runHookAsync(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-h-li',
+      lastUserInput: '查看当前任务进度',
+      workspacePaths: ['G:\\ExMind'],
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: { ServerName: 'exmind_bridge', ToolName: 'bind_harness_session', Arguments: { harnessName: 'Antigravity' } },
+      },
+    },
+    tempDir,
+    noLsEnv,
+  );
+  assert.equal(fromLastInputOut.parsed.overwrite?.Arguments?.sessionTitle, '查看当前任务进度');
+});

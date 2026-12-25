@@ -14,6 +14,7 @@ const runtimeFiles = [
   'rules/AGENTS.md',
   'skills/exmind-sync/SKILL.md',
   'src/shared-fs.mjs',
+  'src/conversation-title.mjs',
   'hooks/exmind-hook.mjs',
   'dist/bridge.cjs',
   'dist/ui/sidebar.html',

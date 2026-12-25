@@ -17765,7 +17765,9 @@ container holding the app. Specify either width or maxWidth, and either height o
     for (const sess of sessionsList) {
       const item = el2("button", `session-item${sess.conversationId === currentId ? " active" : ""}`);
       item.type = "button";
-      const left = el2("span", "session-id", `${sess.conversationId.slice(0, 12)}\u2026`);
+      const titleLabel = sess.sessionTitle?.trim() || `${sess.conversationId.slice(0, 12)}\u2026`;
+      item.title = sess.sessionTitle?.trim() ? `${sess.sessionTitle.trim()} (${sess.conversationId})` : sess.conversationId;
+      const left = el2("span", "session-id", titleLabel);
       const right = el2(
         "span",
         "muted",
@@ -18196,6 +18198,7 @@ container holding the app. Specify either width or maxWidth, and either height o
           projectId: snap.projectId,
           sheetId: snap.sheetId,
           nodeId: node.id,
+          sessionTitle: state.conversationTitle || void 0,
           workspacePath: state.workspacePath || void 0,
           forceTakeover
         }

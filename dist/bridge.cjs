@@ -2979,7 +2979,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve.call(this, root, ref);
+      let _sch = resolve2.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a = root.localRefs) === null || _a === void 0 ? void 0 : _a[ref];
         const { schemaId } = this.opts;
@@ -3006,7 +3006,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve(root, ref) {
+    function resolve2(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3870,7 +3870,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve(baseURI, relativeURI, options) {
+    function resolve2(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -4261,7 +4261,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve,
+      resolve: resolve2,
       resolveComponent,
       equal,
       serialize,
@@ -7251,9 +7251,9 @@ var require_dist = __commonJS({
 });
 
 // src/bridge.mjs
-var import_node_fs4 = require("node:fs");
+var import_node_fs5 = require("node:fs");
 var import_node_os2 = require("node:os");
-var import_node_path4 = require("node:path");
+var import_node_path5 = require("node:path");
 
 // node_modules/zod/v4/core/core.js
 var NEVER = Object.freeze({
@@ -13168,7 +13168,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve) => setTimeout(resolve, pollInterval));
+        await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error2) {
@@ -13185,7 +13185,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve2, reject) => {
       const earlyReject = (error2) => {
         reject(error2);
       };
@@ -13263,7 +13263,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve(parseResult.data);
+            resolve2(parseResult.data);
           }
         } catch (error2) {
           reject(error2);
@@ -13525,12 +13525,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve2, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve, interval);
+      const timeoutId = setTimeout(resolve2, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -14406,32 +14406,278 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve) => {
+    return new Promise((resolve2) => {
       const json = serializeMessage(message);
       if (this._stdout.write(json)) {
-        resolve();
+        resolve2();
       } else {
-        this._stdout.once("drain", resolve);
+        this._stdout.once("drain", resolve2);
       }
     });
   }
 };
 
-// src/exmind-client.mjs
+// src/conversation-title.mjs
+var import_node_fs2 = require("node:fs");
+var import_node_path2 = require("node:path");
+
+// src/shared-fs.mjs
 var import_node_fs = require("node:fs");
+var import_node_path = require("node:path");
+var DEFAULT_GOVERNANCE_SETTINGS = {
+  mode: "gentle",
+  // 'gentle' | 'strict' | 'off'
+  milestoneWriteThreshold: 4,
+  milestoneMinutesThreshold: 5,
+  exmindPort: 47831
+};
+var VALID_MODES = /* @__PURE__ */ new Set(["gentle", "strict", "off"]);
+function sanitizeConversationId(conversationId) {
+  return String(conversationId || "").trim().replace(/[^a-zA-Z0-9._-]/g, "_");
+}
+function normalizeWorkspacePath(rawPath) {
+  return String(rawPath || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+function readJsonSafe(filePath, fallback) {
+  try {
+    if (!(0, import_node_fs.existsSync)(filePath)) return fallback;
+    const raw = (0, import_node_fs.readFileSync)(filePath, "utf8");
+    if (!raw.trim()) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function writeJsonAtomic(filePath, data) {
+  const text = JSON.stringify(data, null, 2);
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 6)}`;
+  (0, import_node_fs.writeFileSync)(tmpPath, text, "utf8");
+  try {
+    (0, import_node_fs.renameSync)(tmpPath, filePath);
+  } catch {
+    try {
+      (0, import_node_fs.unlinkSync)(tmpPath);
+    } catch {
+    }
+    (0, import_node_fs.writeFileSync)(filePath, text, "utf8");
+  }
+}
+function readGovernanceSettings(dataDir2, envPortRaw = "") {
+  const raw = readJsonSafe((0, import_node_path.join)(dataDir2, "settings.json"), {}) || {};
+  const envPort = Number.parseInt(String(envPortRaw || ""), 10);
+  const rawPort = Number.isFinite(envPort) && envPort > 0 && envPort <= 65535 ? envPort : Number(raw.exmindPort);
+  const writeTh = Number(raw.milestoneWriteThreshold);
+  const minTh = Number(raw.milestoneMinutesThreshold);
+  return {
+    mode: VALID_MODES.has(raw.mode) ? raw.mode : DEFAULT_GOVERNANCE_SETTINGS.mode,
+    milestoneWriteThreshold: Number.isFinite(writeTh) && writeTh >= 1 && writeTh <= 50 ? Math.round(writeTh) : DEFAULT_GOVERNANCE_SETTINGS.milestoneWriteThreshold,
+    milestoneMinutesThreshold: Number.isFinite(minTh) && minTh >= 1 && minTh <= 120 ? Math.round(minTh) : DEFAULT_GOVERNANCE_SETTINGS.milestoneMinutesThreshold,
+    exmindPort: Number.isFinite(rawPort) && rawPort >= 1024 && rawPort <= 65535 ? Math.round(rawPort) : DEFAULT_GOVERNANCE_SETTINGS.exmindPort
+  };
+}
+
+// src/conversation-title.mjs
+var DEFAULT_TIMEOUT_MS = 450;
+var DEFAULT_TTL_MS = 12e4;
+var EMPTY_TTL_MS = 1e4;
+var TRANSCRIPT_HEAD_BYTES = 16384;
+function normalizeTitle(raw, maxLen = 60) {
+  if (typeof raw !== "string") return "";
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  if (!collapsed) return "";
+  if (collapsed.length <= maxLen) return collapsed;
+  return `${collapsed.slice(0, Math.max(1, maxLen - 1)).trimEnd()}\u2026`;
+}
+function cleanUserRequestText(raw, maxLen = 36) {
+  if (typeof raw !== "string") return "";
+  let text = raw;
+  const tagMatch = text.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
+  if (tagMatch) {
+    text = tagMatch[1];
+  } else {
+    text = text.replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, "").replace(/<USER_SETTINGS_CHANGE>[\s\S]*$/i, "");
+  }
+  text = text.replace(/\*\*|__|`+/g, "").replace(/^\s*(?:#+|>|[-*+])\s+/gm, "");
+  return normalizeTitle(text, maxLen);
+}
+function buildTranscriptCandidates({
+  transcriptPath = "",
+  artifactDirectoryPath = "",
+  dataDir: dataDir2 = "",
+  conversationId = ""
+}) {
+  const candidates = [];
+  const seen = /* @__PURE__ */ new Set();
+  const push = (p) => {
+    const clean = typeof p === "string" ? p.trim() : "";
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    candidates.push(clean);
+  };
+  push(transcriptPath);
+  if (typeof artifactDirectoryPath === "string" && artifactDirectoryPath.trim()) {
+    push((0, import_node_path2.join)(artifactDirectoryPath.trim(), ".system_generated", "logs", "transcript.jsonl"));
+  }
+  if (dataDir2 && conversationId) {
+    const safeId = sanitizeConversationId(conversationId);
+    if (safeId) {
+      push((0, import_node_path2.resolve)(dataDir2, "..", "..", "brain", safeId, ".system_generated", "logs", "transcript.jsonl"));
+    }
+  }
+  return candidates;
+}
+function extractTitleFromTranscript({
+  transcriptPath = "",
+  artifactDirectoryPath = "",
+  dataDir: dataDir2 = "",
+  conversationId = "",
+  maxLen = 36
+} = {}) {
+  try {
+    const candidates = buildTranscriptCandidates({
+      transcriptPath,
+      artifactDirectoryPath,
+      dataDir: dataDir2,
+      conversationId
+    });
+    const targetPath = candidates.find((p) => (0, import_node_fs2.existsSync)(p));
+    if (!targetPath) return "";
+    let fd;
+    let head = "";
+    try {
+      fd = (0, import_node_fs2.openSync)(targetPath, "r");
+      const buf = Buffer.allocUnsafe(TRANSCRIPT_HEAD_BYTES);
+      const bytesRead = (0, import_node_fs2.readSync)(fd, buf, 0, TRANSCRIPT_HEAD_BYTES, 0);
+      if (bytesRead <= 0) return "";
+      head = buf.subarray(0, bytesRead).toString("utf8");
+    } finally {
+      if (fd !== void 0) {
+        try {
+          (0, import_node_fs2.closeSync)(fd);
+        } catch {
+        }
+      }
+    }
+    const lines = head.split(/\r?\n/).slice(0, 6);
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        const obj = JSON.parse(line);
+        if ((obj?.type === "USER_INPUT" || obj?.source === "USER_EXPLICIT") && typeof obj?.content === "string") {
+          const cleaned = cleanUserRequestText(obj.content, maxLen);
+          if (cleaned) return cleaned;
+        }
+      } catch {
+        if (line.includes('"type":"USER_INPUT"')) {
+          const m = line.match(/<USER_REQUEST>(?:\\r)?\\n([\s\S]{1,300}?)(?:\\n|<\/USER_REQUEST>|")/);
+          if (m) {
+            const unescaped = m[1].replace(/\\r/g, "").replace(/\\n/g, " ").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+            const cleaned = cleanUserRequestText(unescaped, maxLen);
+            if (cleaned) return cleaned;
+          }
+        }
+      }
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
+async function fetchConversationTitle(conversationId, { timeoutMs = DEFAULT_TIMEOUT_MS, lsAddress, csrfToken } = {}) {
+  const cleanId = typeof conversationId === "string" ? conversationId.trim() : "";
+  if (!cleanId) return "";
+  const addr = String(lsAddress ?? process.env.ANTIGRAVITY_LS_ADDRESS ?? "").trim();
+  const csrf = String(csrfToken ?? process.env.ANTIGRAVITY_CSRF_TOKEN ?? "").trim();
+  if (!addr || !csrf) return "";
+  const baseUrl = /^https?:\/\//i.test(addr) ? addr.replace(/\/+$/, "") : `http://${addr}`;
+  try {
+    const res = await fetch(`${baseUrl}/product.v1.ConversationService/GetConversation`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+        "x-antigravity-csrf-token": csrf
+      },
+      body: JSON.stringify({ conversationId: cleanId }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!res.ok) return "";
+    const data = await res.json();
+    return normalizeTitle(data?.annotations?.title, 80) || normalizeTitle(data?.state?.summary, 60);
+  } catch {
+    return "";
+  }
+}
+function createConversationTitleResolver({
+  ttlMs = DEFAULT_TTL_MS,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  dataDir: dataDir2 = ""
+} = {}) {
+  const cache = /* @__PURE__ */ new Map();
+  function seed(conversationId, title) {
+    const cleanId = typeof conversationId === "string" ? conversationId.trim() : "";
+    const normalized = normalizeTitle(title, 80);
+    if (!cleanId || !normalized) return;
+    cache.set(cleanId, { title: normalized, expiresAt: Date.now() + ttlMs });
+  }
+  async function resolve2(conversationId, fallbackTitle = "", hints = {}) {
+    const cleanId = typeof conversationId === "string" ? conversationId.trim() : "";
+    const fallback = normalizeTitle(fallbackTitle, 80);
+    if (!cleanId) return fallback;
+    const now = Date.now();
+    const cached2 = cache.get(cleanId);
+    if (cached2 && cached2.expiresAt > now) {
+      if (cached2.title) return cached2.title;
+      if (fallback) return fallback;
+      const fromTranscriptCached = extractTitleFromTranscript({
+        transcriptPath: hints?.transcriptPath || "",
+        artifactDirectoryPath: hints?.artifactDirectoryPath || "",
+        dataDir: dataDir2,
+        conversationId: cleanId
+      });
+      return fromTranscriptCached || "";
+    }
+    const fetched = await fetchConversationTitle(cleanId, { timeoutMs });
+    if (fetched) {
+      cache.set(cleanId, { title: fetched, expiresAt: now + ttlMs });
+      return fetched;
+    }
+    if (fallback) {
+      cache.set(cleanId, { title: fallback, expiresAt: now + ttlMs });
+      return fallback;
+    }
+    const fromTranscript = extractTitleFromTranscript({
+      transcriptPath: hints?.transcriptPath || "",
+      artifactDirectoryPath: hints?.artifactDirectoryPath || "",
+      dataDir: dataDir2,
+      conversationId: cleanId
+    });
+    if (fromTranscript) {
+      cache.set(cleanId, { title: fromTranscript, expiresAt: now + ttlMs });
+      return fromTranscript;
+    }
+    cache.set(cleanId, { title: "", expiresAt: now + EMPTY_TTL_MS });
+    return "";
+  }
+  return { seed, resolve: resolve2 };
+}
+
+// src/exmind-client.mjs
+var import_node_fs3 = require("node:fs");
 var import_node_http = __toESM(require("node:http"), 1);
 var import_node_os = require("node:os");
-var import_node_path = require("node:path");
-var DEFAULT_TIMEOUT_MS = 1500;
+var import_node_path3 = require("node:path");
+var DEFAULT_TIMEOUT_MS2 = 1500;
 var HEALTH_TIMEOUT_MS = 1e3;
 var SSE_BACKOFF_MS = [1e3, 2e3, 5e3, 1e4];
 function safeFileName(rawId) {
   return String(rawId || "").replace(/[^a-zA-Z0-9_\-]/g, "_");
 }
-function readJsonSafe(filePath) {
+function readJsonSafe2(filePath) {
   try {
-    if (!(0, import_node_fs.existsSync)(filePath)) return null;
-    const raw = (0, import_node_fs.readFileSync)(filePath, "utf8");
+    if (!(0, import_node_fs3.existsSync)(filePath)) return null;
+    const raw = (0, import_node_fs3.readFileSync)(filePath, "utf8");
     if (!raw.trim()) return null;
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? parsed : null;
@@ -14572,10 +14818,10 @@ function buildOfflineSnapshotFromProject(project, requestedSheetId) {
 function resolveDefaultExMindDataDir() {
   const fromEnv = (process.env.EXMIND_DATA_DIR || "").trim();
   if (fromEnv) return fromEnv;
-  return (0, import_node_path.join)((0, import_node_os.homedir)(), "Documents", "ExMindData");
+  return (0, import_node_path3.join)((0, import_node_os.homedir)(), "Documents", "ExMindData");
 }
 function readOfflineProjectList(exmindDataDir2) {
-  const index = readJsonSafe((0, import_node_path.join)(exmindDataDir2, "index.json"));
+  const index = readJsonSafe2((0, import_node_path3.join)(exmindDataDir2, "index.json"));
   if (!index || !Array.isArray(index.projects)) return [];
   return index.projects.filter((p) => p && !p.trashedAt).map((p) => ({
     id: p.id,
@@ -14585,7 +14831,7 @@ function readOfflineProjectList(exmindDataDir2) {
   }));
 }
 function readOfflineDiskSnapshot({ exmindDataDir: exmindDataDir2, projectId, sheetId }) {
-  const index = readJsonSafe((0, import_node_path.join)(exmindDataDir2, "index.json"));
+  const index = readJsonSafe2((0, import_node_path3.join)(exmindDataDir2, "index.json"));
   const projects = index && Array.isArray(index.projects) ? index.projects.filter((p) => p && !p.trashedAt) : [];
   const targetProjectId = projectId || index?.lastActiveProjectId || projects[0]?.id || "";
   if (!targetProjectId) {
@@ -14595,8 +14841,8 @@ function readOfflineDiskSnapshot({ exmindDataDir: exmindDataDir2, projectId, she
       error: "\u79BB\u7EBF\u76EE\u5F55\u4E2D\u672A\u627E\u5230\u4EFB\u4F55 ExMind \u9879\u76EE"
     };
   }
-  const projectJson = readJsonSafe(
-    (0, import_node_path.join)(exmindDataDir2, "projects", `${safeFileName(targetProjectId)}.json`)
+  const projectJson = readJsonSafe2(
+    (0, import_node_path3.join)(exmindDataDir2, "projects", `${safeFileName(targetProjectId)}.json`)
   );
   if (!projectJson) {
     return {
@@ -14687,7 +14933,7 @@ function createExMindClient({ port = 47831, exmindDataDir: exmindDataDir2 = reso
       });
     }
   }
-  async function fetchJson(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  async function fetchJson(path, { method = "GET", body, timeoutMs = DEFAULT_TIMEOUT_MS2 } = {}) {
     const res = await fetch(`${baseUrl}${path}`, {
       method,
       headers: body !== void 0 ? { Accept: "application/json", "Content-Type": "application/json" } : { Accept: "application/json" },
@@ -14907,7 +15153,7 @@ function createExMindClient({ port = 47831, exmindDataDir: exmindDataDir2 = reso
         event: latestEvent
       };
     }
-    return new Promise((resolve) => {
+    return new Promise((resolve2) => {
       let settled = false;
       const done = (payload) => {
         if (settled) return;
@@ -14915,7 +15161,7 @@ function createExMindClient({ port = 47831, exmindDataDir: exmindDataDir2 = reso
         clearTimeout(timer);
         if (signal) signal.removeEventListener("abort", onAbort);
         waiters.delete(waiter);
-        resolve(payload);
+        resolve2(payload);
       };
       const waiter = {
         sinceRevision: safeSince,
@@ -14947,7 +15193,7 @@ function createExMindClient({ port = 47831, exmindDataDir: exmindDataDir2 = reso
           method: "tools/call",
           params: { name, arguments: args }
         },
-        timeoutMs: DEFAULT_TIMEOUT_MS
+        timeoutMs: DEFAULT_TIMEOUT_MS2
       });
       if (status !== 200) {
         return {
@@ -14990,7 +15236,7 @@ function createExMindClient({ port = 47831, exmindDataDir: exmindDataDir2 = reso
   }
   async function listProjectsLive() {
     try {
-      const { status, data } = await fetchJson("/api/projects", { timeoutMs: DEFAULT_TIMEOUT_MS });
+      const { status, data } = await fetchJson("/api/projects", { timeoutMs: DEFAULT_TIMEOUT_MS2 });
       if (status === 200 && data?.ok) {
         if (typeof data.revision === "number" && data.revision > latestRevision) {
           latestRevision = data.revision;
@@ -15186,94 +15432,36 @@ function createExMindClient({ port = 47831, exmindDataDir: exmindDataDir2 = reso
 
 // src/state-store.mjs
 var import_node_crypto = require("node:crypto");
-var import_node_fs3 = require("node:fs");
-var import_node_path3 = require("node:path");
-
-// src/shared-fs.mjs
-var import_node_fs2 = require("node:fs");
-var import_node_path2 = require("node:path");
-var DEFAULT_GOVERNANCE_SETTINGS = {
-  mode: "gentle",
-  // 'gentle' | 'strict' | 'off'
-  milestoneWriteThreshold: 4,
-  milestoneMinutesThreshold: 5,
-  exmindPort: 47831
-};
-var VALID_MODES = /* @__PURE__ */ new Set(["gentle", "strict", "off"]);
-function sanitizeConversationId(conversationId) {
-  return String(conversationId || "").trim().replace(/[^a-zA-Z0-9._-]/g, "_");
-}
-function normalizeWorkspacePath(rawPath) {
-  return String(rawPath || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-}
-function readJsonSafe2(filePath, fallback) {
-  try {
-    if (!(0, import_node_fs2.existsSync)(filePath)) return fallback;
-    const raw = (0, import_node_fs2.readFileSync)(filePath, "utf8");
-    if (!raw.trim()) return fallback;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : fallback;
-  } catch {
-    return fallback;
-  }
-}
-function writeJsonAtomic(filePath, data) {
-  const text = JSON.stringify(data, null, 2);
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 6)}`;
-  (0, import_node_fs2.writeFileSync)(tmpPath, text, "utf8");
-  try {
-    (0, import_node_fs2.renameSync)(tmpPath, filePath);
-  } catch {
-    try {
-      (0, import_node_fs2.unlinkSync)(tmpPath);
-    } catch {
-    }
-    (0, import_node_fs2.writeFileSync)(filePath, text, "utf8");
-  }
-}
-function readGovernanceSettings(dataDir2, envPortRaw = "") {
-  const raw = readJsonSafe2((0, import_node_path2.join)(dataDir2, "settings.json"), {}) || {};
-  const envPort = Number.parseInt(String(envPortRaw || ""), 10);
-  const rawPort = Number.isFinite(envPort) && envPort > 0 && envPort <= 65535 ? envPort : Number(raw.exmindPort);
-  const writeTh = Number(raw.milestoneWriteThreshold);
-  const minTh = Number(raw.milestoneMinutesThreshold);
-  return {
-    mode: VALID_MODES.has(raw.mode) ? raw.mode : DEFAULT_GOVERNANCE_SETTINGS.mode,
-    milestoneWriteThreshold: Number.isFinite(writeTh) && writeTh >= 1 && writeTh <= 50 ? Math.round(writeTh) : DEFAULT_GOVERNANCE_SETTINGS.milestoneWriteThreshold,
-    milestoneMinutesThreshold: Number.isFinite(minTh) && minTh >= 1 && minTh <= 120 ? Math.round(minTh) : DEFAULT_GOVERNANCE_SETTINGS.milestoneMinutesThreshold,
-    exmindPort: Number.isFinite(rawPort) && rawPort >= 1024 && rawPort <= 65535 ? Math.round(rawPort) : DEFAULT_GOVERNANCE_SETTINGS.exmindPort
-  };
-}
-
-// src/state-store.mjs
+var import_node_fs4 = require("node:fs");
+var import_node_path4 = require("node:path");
 function createStateStore(dataDir2) {
-  const sessionsDir = (0, import_node_path3.join)(dataDir2, "sessions");
-  const hookStateDir = (0, import_node_path3.join)(dataDir2, "hook-state");
-  const outboxDir = (0, import_node_path3.join)(dataDir2, "outbox");
-  const workspaceMapPath = (0, import_node_path3.join)(dataDir2, "workspace-map.json");
-  const activeSessionPath = (0, import_node_path3.join)(dataDir2, "active-session.json");
-  const settingsPath = (0, import_node_path3.join)(dataDir2, "settings.json");
+  const sessionsDir = (0, import_node_path4.join)(dataDir2, "sessions");
+  const hookStateDir = (0, import_node_path4.join)(dataDir2, "hook-state");
+  const outboxDir = (0, import_node_path4.join)(dataDir2, "outbox");
+  const workspaceMapPath = (0, import_node_path4.join)(dataDir2, "workspace-map.json");
+  const activeSessionPath = (0, import_node_path4.join)(dataDir2, "active-session.json");
+  const settingsPath = (0, import_node_path4.join)(dataDir2, "settings.json");
   function ensureDirs() {
-    (0, import_node_fs3.mkdirSync)(sessionsDir, { recursive: true });
-    (0, import_node_fs3.mkdirSync)(outboxDir, { recursive: true });
+    (0, import_node_fs4.mkdirSync)(sessionsDir, { recursive: true });
+    (0, import_node_fs4.mkdirSync)(outboxDir, { recursive: true });
   }
   function sessionFilePath(conversationId) {
     const safeId = sanitizeConversationId(conversationId);
     if (!safeId) return "";
-    return (0, import_node_path3.join)(sessionsDir, `${safeId}.json`);
+    return (0, import_node_path4.join)(sessionsDir, `${safeId}.json`);
   }
   function hookStateFilePath(conversationId) {
     const safeId = sanitizeConversationId(conversationId);
     if (!safeId) return "";
-    return (0, import_node_path3.join)(hookStateDir, `${safeId}.json`);
+    return (0, import_node_path4.join)(hookStateDir, `${safeId}.json`);
   }
   function outboxFilePath(conversationId) {
     const safeId = sanitizeConversationId(conversationId);
     if (!safeId) return "";
-    return (0, import_node_path3.join)(outboxDir, `${safeId}.json`);
+    return (0, import_node_path4.join)(outboxDir, `${safeId}.json`);
   }
   function getActiveSession() {
-    const data = readJsonSafe2(activeSessionPath, null);
+    const data = readJsonSafe(activeSessionPath, null);
     if (!data || typeof data.conversationId !== "string") return null;
     return data;
   }
@@ -15289,13 +15477,15 @@ function createStateStore(dataDir2) {
   function getSessionState(conversationId) {
     const filePath = sessionFilePath(conversationId);
     if (!filePath) return null;
-    const data = readJsonSafe2(filePath, null);
-    const hookData = readJsonSafe2(hookStateFilePath(conversationId), null);
+    const data = readJsonSafe(filePath, null);
+    const hookData = readJsonSafe(hookStateFilePath(conversationId), null);
     if (!data && !hookData) return null;
     return {
       conversationId: data?.conversationId || hookData?.conversationId || conversationId,
+      sessionTitle: data?.sessionTitle || data?.binding?.sessionTitle || hookData?.sessionTitle || "",
       workspacePaths: Array.isArray(data?.workspacePaths) && data.workspacePaths.length > 0 ? data.workspacePaths : Array.isArray(hookData?.workspacePaths) ? hookData.workspacePaths : [],
       artifactDirectoryPath: data?.artifactDirectoryPath || hookData?.artifactDirectoryPath || "",
+      transcriptPath: hookData?.transcriptPath || "",
       startedAt: data?.startedAt || hookData?.startedAt || null,
       lastSeenAt: data?.lastSeenAt || hookData?.lastSeenAt || null,
       lastSyncAt: data?.lastSyncAt || null,
@@ -15309,7 +15499,7 @@ function createStateStore(dataDir2) {
     const filePath = sessionFilePath(conversationId);
     if (!filePath) return null;
     ensureDirs();
-    const existingRaw = readJsonSafe2(filePath, null);
+    const existingRaw = readJsonSafe(filePath, null);
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const prevBinding = existingRaw?.binding && typeof existingRaw.binding === "object" ? existingRaw.binding : {};
     const related = new Set(Array.isArray(prevBinding.relatedNodeIds) ? prevBinding.relatedNodeIds : []);
@@ -15320,12 +15510,14 @@ function createStateStore(dataDir2) {
         if (id) related.add(id);
       }
     }
+    const nextSessionTitle = typeof bindingUpdate.sessionTitle === "string" && bindingUpdate.sessionTitle.trim() || prevBinding.sessionTitle || existingRaw?.sessionTitle || null;
     const nextBinding = {
       projectId: bindingUpdate.projectId ?? prevBinding.projectId ?? null,
       projectName: bindingUpdate.projectName ?? prevBinding.projectName ?? null,
       sheetId: bindingUpdate.sheetId ?? prevBinding.sheetId ?? null,
       sheetTitle: bindingUpdate.sheetTitle ?? prevBinding.sheetTitle ?? null,
       primaryNodeId: bindingUpdate.primaryNodeId ?? prevBinding.primaryNodeId ?? null,
+      sessionTitle: nextSessionTitle,
       status: bindingUpdate.status ?? prevBinding.status ?? null,
       summary: bindingUpdate.summary ?? prevBinding.summary ?? null,
       allTodosDone: typeof bindingUpdate.allTodosDone === "boolean" ? bindingUpdate.allTodosDone : Boolean(prevBinding.allTodosDone),
@@ -15336,6 +15528,7 @@ function createStateStore(dataDir2) {
     const nextWs = bindingUpdate.workspacePath ? [bindingUpdate.workspacePath] : existingWs;
     const next = {
       conversationId,
+      sessionTitle: nextSessionTitle,
       workspacePaths: nextWs,
       startedAt: existingRaw?.startedAt || nowIso,
       lastSeenAt: nowIso,
@@ -15356,7 +15549,7 @@ function createStateStore(dataDir2) {
   function clearSessionBinding(conversationId) {
     const filePath = sessionFilePath(conversationId);
     if (!filePath) return;
-    const existingRaw = readJsonSafe2(filePath, null);
+    const existingRaw = readJsonSafe(filePath, null);
     if (!existingRaw) return;
     ensureDirs();
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
@@ -15372,10 +15565,10 @@ function createStateStore(dataDir2) {
   function listSessions(limit = 30) {
     const merged = /* @__PURE__ */ new Map();
     const absorbDir = (dir, isHookDir) => {
-      if (!(0, import_node_fs3.existsSync)(dir)) return;
-      for (const file of (0, import_node_fs3.readdirSync)(dir)) {
+      if (!(0, import_node_fs4.existsSync)(dir)) return;
+      for (const file of (0, import_node_fs4.readdirSync)(dir)) {
         if (!file.endsWith(".json")) continue;
-        const data = readJsonSafe2((0, import_node_path3.join)(dir, file), null);
+        const data = readJsonSafe((0, import_node_path4.join)(dir, file), null);
         if (!data || typeof data.conversationId !== "string") continue;
         const prev = merged.get(data.conversationId);
         const ws = Array.isArray(data.workspacePaths) && data.workspacePaths.length > 0 ? data.workspacePaths : prev?.workspacePaths || [];
@@ -15383,6 +15576,7 @@ function createStateStore(dataDir2) {
         const curSeen = String(data.lastSeenAt || "");
         merged.set(data.conversationId, {
           conversationId: data.conversationId,
+          sessionTitle: data.sessionTitle || data.binding?.sessionTitle || prev?.sessionTitle || "",
           workspacePaths: ws,
           binding: isHookDir ? prev?.binding || null : data.binding && typeof data.binding === "object" ? data.binding : prev?.binding || null,
           startedAt: prev?.startedAt || data.startedAt || null,
@@ -15400,7 +15594,7 @@ function createStateStore(dataDir2) {
     return readGovernanceSettings(dataDir2, "");
   }
   function updateGovernanceSettings(patch = {}) {
-    (0, import_node_fs3.mkdirSync)(dataDir2, { recursive: true });
+    (0, import_node_fs4.mkdirSync)(dataDir2, { recursive: true });
     const current = getGovernanceSettings();
     const next = {
       mode: VALID_MODES.has(patch.mode) ? patch.mode : current.mode,
@@ -15412,7 +15606,7 @@ function createStateStore(dataDir2) {
     return next;
   }
   function getWorkspaceMap() {
-    return readJsonSafe2(workspaceMapPath, {}) || {};
+    return readJsonSafe(workspaceMapPath, {}) || {};
   }
   function getWorkspaceDefault(workspacePath) {
     const key = normalizeWorkspacePath(workspacePath);
@@ -15441,8 +15635,8 @@ function createStateStore(dataDir2) {
     const filePath = outboxFilePath(conversationId);
     if (!filePath) return [];
     try {
-      if (!(0, import_node_fs3.existsSync)(filePath)) return [];
-      const raw = (0, import_node_fs3.readFileSync)(filePath, "utf8");
+      if (!(0, import_node_fs4.existsSync)(filePath)) return [];
+      const raw = (0, import_node_fs4.readFileSync)(filePath, "utf8");
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed : [];
     } catch {
@@ -15455,9 +15649,9 @@ function createStateStore(dataDir2) {
     ensureDirs();
     const clean = Array.isArray(entries) ? entries : [];
     if (clean.length === 0) {
-      if ((0, import_node_fs3.existsSync)(filePath)) {
+      if ((0, import_node_fs4.existsSync)(filePath)) {
         try {
-          (0, import_node_fs3.unlinkSync)(filePath);
+          (0, import_node_fs4.unlinkSync)(filePath);
         } catch {
           writeJsonAtomic(filePath, []);
         }
@@ -15526,7 +15720,7 @@ function parseArgs(argv) {
     }
   }
   if (!dataDir2) {
-    dataDir2 = (process.env.PLUGIN_DATA || "").trim() || (0, import_node_path4.join)((0, import_node_os2.tmpdir)(), "exmind-antigravity");
+    dataDir2 = (process.env.PLUGIN_DATA || "").trim() || (0, import_node_path5.join)((0, import_node_os2.tmpdir)(), "exmind-antigravity");
   }
   if (!Number.isFinite(exmindPort2) || exmindPort2 <= 0 || exmindPort2 > 65535) {
     exmindPort2 = 47831;
@@ -15536,10 +15730,24 @@ function parseArgs(argv) {
 var { dataDir, exmindPort, exmindDataDir } = parseArgs(process.argv.slice(2));
 var store = createStateStore(dataDir);
 var exmind = createExMindClient({ port: exmindPort, exmindDataDir });
+var titleResolver = createConversationTitleResolver({ dataDir });
+async function resolveSessionTitleFor(conversationId, explicitTitle = "") {
+  const cleanExplicit = typeof explicitTitle === "string" ? explicitTitle.trim() : "";
+  if (cleanExplicit) {
+    titleResolver.seed(conversationId, cleanExplicit);
+    return cleanExplicit;
+  }
+  if (!conversationId) return "";
+  const session = store.getSessionState(conversationId);
+  return await titleResolver.resolve(conversationId, session?.sessionTitle || "", {
+    transcriptPath: session?.transcriptPath || "",
+    artifactDirectoryPath: session?.artifactDirectoryPath || ""
+  });
+}
 function readSidebarHtml() {
   const overridePath = (process.env.EXMIND_APP_HTML || "").trim();
-  const htmlPath = overridePath || (0, import_node_path4.join)(__dirname, "ui", "sidebar.html");
-  return (0, import_node_fs4.readFileSync)(htmlPath, "utf8");
+  const htmlPath = overridePath || (0, import_node_path5.join)(__dirname, "ui", "sidebar.html");
+  return (0, import_node_fs5.readFileSync)(htmlPath, "utf8");
 }
 function resolveConversationId(explicitId) {
   const clean = typeof explicitId === "string" ? explicitId.trim() : "";
@@ -15571,6 +15779,7 @@ function persistSyncedBinding(sessionId, toolName, args, res, { syncAction = too
     projectId: res?.projectId || args?.projectId || null,
     sheetId: res?.sheetId || args?.sheetId || null,
     primaryNodeId: res?.nodeId || args?.nodeId || null,
+    sessionTitle: res?.harness?.sessionTitle || args?.sessionTitle || void 0,
     status: res?.harness?.status || args?.status || null,
     summary: res?.harness?.summary || args?.summary || null,
     workspacePath: args?.workspacePath || void 0,
@@ -15597,8 +15806,10 @@ async function resolveBindingContext({ conversationId, projectId, sheetId }) {
     if (!targetProjectId) targetProjectId = wsDefault.projectId;
     if (!targetSheetId && wsDefault.sheetId) targetSheetId = wsDefault.sheetId;
   }
+  const conversationTitle = resolvedConvId ? await resolveSessionTitleFor(resolvedConvId, session?.sessionTitle || "") : "";
   return {
     conversationId: resolvedConvId,
+    conversationTitle,
     workspacePath,
     wsDefault,
     binding,
@@ -15617,6 +15828,7 @@ function makeBaseViewState(ctx, outbox, governance, overrides = {}) {
     sseConnected: false,
     port: exmindPort,
     conversationId: ctx.conversationId,
+    conversationTitle: ctx.conversationTitle || "",
     workspacePath: ctx.workspacePath,
     bindingMode: ctx.bindingMode,
     binding: ctx.binding,
@@ -15789,7 +16001,10 @@ function toolDefinitions() {
           forceTakeover: { type: "boolean" },
           harnessName: { type: "string" },
           sessionId: { type: "string" },
-          sessionTitle: { type: "string" },
+          sessionTitle: {
+            type: "string",
+            description: "\u4EBA\u7C7B\u53EF\u8BFB\u7684\u5BF9\u8BDD/\u4EFB\u52A1\u6807\u9898\uFF08\u5F3A\u70C8\u5EFA\u8BAE\u586B\u5199\uFF0C\u7559\u7A7A\u65F6\u63D2\u4EF6\u5C06\u81EA\u52A8\u63D0\u53D6\u4F1A\u8BDD\u6807\u9898\u6216\u9996\u6761\u63D0\u95EE\uFF09"
+          },
           status: { type: "string", enum: ["running", "waiting", "done", "error", "idle"] },
           summary: { type: "string" },
           workspacePath: { type: "string" },
@@ -15812,7 +16027,10 @@ function toolDefinitions() {
           expectedRevision: { type: "integer" },
           harnessName: { type: "string" },
           sessionId: { type: "string" },
-          sessionTitle: { type: "string" },
+          sessionTitle: {
+            type: "string",
+            description: "\u4EBA\u7C7B\u53EF\u8BFB\u7684\u5BF9\u8BDD/\u4EFB\u52A1\u6807\u9898\uFF08\u5F3A\u70C8\u5EFA\u8BAE\u586B\u5199\uFF0C\u7559\u7A7A\u65F6\u63D2\u4EF6\u5C06\u81EA\u52A8\u63D0\u53D6\u4F1A\u8BDD\u6807\u9898\u6216\u9996\u6761\u63D0\u95EE\uFF09"
+          },
           status: { type: "string", enum: ["running", "waiting", "done", "error", "idle"] },
           summary: { type: "string" },
           todos: { type: "array", items: { type: "object" } }
@@ -16078,6 +16296,10 @@ function toolDefinitions() {
 async function handleProxiedWrite(toolName, rawArgs) {
   const resolvedArgs = resolveTargetFromSession(rawArgs);
   const sessionId = resolveConversationId(resolvedArgs.sessionId);
+  if ((toolName === "bind_harness_session" || toolName === "update_harness_todos") && sessionId && (typeof resolvedArgs.sessionTitle !== "string" || !resolvedArgs.sessionTitle.trim())) {
+    const autoTitle = await resolveSessionTitleFor(sessionId);
+    if (autoTitle) resolvedArgs.sessionTitle = autoTitle;
+  }
   const res = await exmind.callMcpTool(toolName, resolvedArgs);
   if (res.ok !== false) {
     persistSyncedBinding(sessionId, toolName, resolvedArgs, res);
@@ -16256,24 +16478,35 @@ var toolHandlers = {
     store.replaceOutbox(conversationId, next);
     return asToolResponse({ ok: true, remainingCount: next.length, entries: next });
   },
-  app_list_conversations: async () => asToolResponse({
-    ok: true,
-    activeConversationId: store.getActiveSession()?.conversationId || "",
-    sessions: store.listSessions()
-  }),
+  app_list_conversations: async () => {
+    const sessions = store.listSessions();
+    const enriched = await Promise.all(
+      sessions.map(async (s, idx) => {
+        if (s.sessionTitle || idx >= 10) return s;
+        const resolved = await resolveSessionTitleFor(s.conversationId, "");
+        return resolved ? { ...s, sessionTitle: resolved } : s;
+      })
+    );
+    return asToolResponse({
+      ok: true,
+      activeConversationId: store.getActiveSession()?.conversationId || "",
+      sessions: enriched
+    });
+  },
   app_bind_conversation: async (rawArgs) => {
     const conversationId = String(rawArgs.conversationId || "").trim();
     const nodeId = String(rawArgs.nodeId || "").trim();
     if (!conversationId || !nodeId) {
       return asToolResponse({ ok: false, error: "\u7F3A\u5C11 conversationId \u6216 nodeId" }, true);
     }
+    const sessionTitle = await resolveSessionTitleFor(conversationId, rawArgs.sessionTitle || "");
     const bindArgs = {
       ...rawArgs.projectId ? { projectId: rawArgs.projectId } : {},
       ...rawArgs.sheetId ? { sheetId: rawArgs.sheetId } : {},
       nodeId,
       harnessName: "Antigravity",
       sessionId: conversationId,
-      ...rawArgs.sessionTitle ? { sessionTitle: rawArgs.sessionTitle } : {},
+      ...sessionTitle ? { sessionTitle } : {},
       ...rawArgs.workspacePath ? { workspacePath: rawArgs.workspacePath } : {},
       status: "running",
       ...rawArgs.forceTakeover ? { forceTakeover: true } : {}

@@ -22,9 +22,10 @@ const hookPath = join(pluginRoot, 'hooks', 'exmind-hook.mjs');
 const hooksJsonPath = join(pluginRoot, 'hooks.json');
 
 class StdioMcpClient {
-  constructor(args) {
+  constructor(args, extraEnv = {}) {
     this.proc = spawn(process.execPath, [bridgePath, ...args], {
       stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, ...extraEnv },
     });
     this.nextId = 1;
     this.pending = new Map();
@@ -300,6 +301,7 @@ function createMockExMindServer({ legacy = false, bootId = 'boot_1', initialRevi
           node.harness = {
             harnessName: args.harnessName || 'Antigravity',
             sessionId: args.sessionId || '',
+            ...(args.sessionTitle ? { sessionTitle: args.sessionTitle } : {}),
             status: args.status || 'running',
             todos: args.todos || [],
           };
@@ -611,4 +613,133 @@ test('M1 Regression #1 & #3: ExMind Restart (bootId) & Disconnect Wakeup', async
   assert.equal(restartRes.structuredContent.restarted, true);
   assert.equal(restartRes.structuredContent.revision, 1);
   assert.equal(restartRes.structuredContent.bootId, 'boot_new');
+});
+
+test('M1 Auto-Resolve sessionTitle via ConversationService & hook-state fallback', async (t) => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'exmind-m1-title-'));
+  const mock = createMockExMindServer();
+  const exmindPort = await mock.listen(0);
+
+  const lsServer = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/product.v1.ConversationService/GetConversation') {
+      assert.equal(req.headers['connect-protocol-version'], '1');
+      assert.equal(req.headers['x-antigravity-csrf-token'], 'csrf-test');
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        const { conversationId } = JSON.parse(body || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        if (conversationId === 'conv-titled') {
+          res.end(JSON.stringify({ id: conversationId, annotations: { title: 'AI 协作思维导图项目管理软件' } }));
+        } else if (conversationId === 'conv-summary') {
+          res.end(JSON.stringify({ id: conversationId, annotations: {}, state: { summary: '根据对话生成的摘要标题' } }));
+        } else {
+          res.writeHead(404);
+          res.end(JSON.stringify({ error: 'not found' }));
+        }
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  const lsPort = await new Promise((r) => lsServer.listen(0, '127.0.0.1', () => r(lsServer.address().port)));
+
+  const clientWithLs = new StdioMcpClient(
+    [`--data-dir=${tempDir}`, `--exmind-port=${exmindPort}`],
+    { ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${lsPort}`, ANTIGRAVITY_CSRF_TOKEN: 'csrf-test' },
+  );
+  const clientWithoutLs = new StdioMcpClient(
+    [`--data-dir=${tempDir}`, `--exmind-port=${exmindPort}`],
+    { ANTIGRAVITY_LS_ADDRESS: '', ANTIGRAVITY_CSRF_TOKEN: '' },
+  );
+  t.after(async () => {
+    await clientWithLs.close();
+    await clientWithoutLs.close();
+    await mock.close();
+    await new Promise((r) => lsServer.close(() => r()));
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  await clientWithLs.request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+  clientWithLs.notify('notifications/initialized');
+
+  // 1. app_bind_conversation omits sessionTitle -> resolved via ConversationService
+  const appBind = await clientWithLs.request('tools/call', {
+    name: 'app_bind_conversation',
+    arguments: { conversationId: 'conv-titled', projectId: 'proj_a', sheetId: 'sheet_1', nodeId: 'a1' },
+  });
+  assert.equal(appBind.structuredContent.ok, true);
+  assert.equal(mock.projects.proj_a.sheets[0].nodes.a1.harness.sessionTitle, 'AI 协作思维导图项目管理软件');
+  const savedSess = JSON.parse(readFileSync(join(tempDir, 'sessions', 'conv-titled.json'), 'utf8'));
+  assert.equal(savedSess.sessionTitle, 'AI 协作思维导图项目管理软件');
+  assert.equal(savedSess.binding.sessionTitle, 'AI 协作思维导图项目管理软件');
+
+  // 2. bind_harness_session omits sessionTitle -> falls back to state.summary
+  const mcpBind = await clientWithLs.request('tools/call', {
+    name: 'bind_harness_session',
+    arguments: { projectId: 'proj_a', sheetId: 'sheet_1', nodeId: 'a2', harnessName: 'Antigravity', sessionId: 'conv-summary' },
+  });
+  assert.equal(mcpBind.structuredContent.ok, true);
+  assert.equal(mock.projects.proj_a.sheets[0].nodes.a2.harness.sessionTitle, '根据对话生成的摘要标题');
+
+  // 3. open_mindmap & app_list_conversations expose conversationTitle / sessionTitle
+  const openRes = await clientWithLs.request('tools/call', {
+    name: 'open_mindmap',
+    arguments: { conversationId: 'conv-titled' },
+  });
+  assert.equal(openRes.structuredContent.conversationTitle, 'AI 协作思维导图项目管理软件');
+  const listRes = await clientWithLs.request('tools/call', {
+    name: 'app_list_conversations',
+    arguments: {},
+  });
+  const foundTitled = listRes.structuredContent.sessions.find((s) => s.conversationId === 'conv-titled');
+  assert.equal(foundTitled?.sessionTitle, 'AI 协作思维导图项目管理软件');
+
+  // 4. Without LS env, Bridge still picks up sessionTitle cached in hook-state/<id>.json
+  mkdirSync(join(tempDir, 'hook-state'), { recursive: true });
+  writeFileSync(
+    join(tempDir, 'hook-state', 'conv-hook-cached.json'),
+    JSON.stringify({ conversationId: 'conv-hook-cached', sessionTitle: '来自 Hook 缓存的标题' }),
+    'utf8',
+  );
+  await clientWithoutLs.request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+  clientWithoutLs.notify('notifications/initialized');
+  const cachedBind = await clientWithoutLs.request('tools/call', {
+    name: 'bind_harness_session',
+    arguments: { projectId: 'proj_b', sheetId: 'sheet_1', nodeId: 'b1', harnessName: 'Antigravity', sessionId: 'conv-hook-cached' },
+  });
+  assert.equal(cachedBind.structuredContent.ok, true);
+  assert.equal(mock.projects.proj_b.sheets[0].nodes.b1.harness.sessionTitle, '来自 Hook 缓存的标题');
+
+  // 5. Without LS env or hook-state sessionTitle, Bridge extracts title from brain/<id>/.../transcript.jsonl
+  const appDataRoot = mkdtempSync(join(tmpdir(), 'exmind-m1-brain-'));
+  const pluginDataDir = join(appDataRoot, 'plugin_data', 'exmind');
+  const brainLogsDir = join(appDataRoot, 'brain', 'conv-transcript', '.system_generated', 'logs');
+  mkdirSync(brainLogsDir, { recursive: true });
+  writeFileSync(
+    join(brainLogsDir, 'transcript.jsonl'),
+    `${JSON.stringify({
+      type: 'USER_INPUT',
+      source: 'USER_EXPLICIT',
+      content: '<USER_REQUEST>\n实现导图标题自动提取功能\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>',
+    })}\n`,
+    'utf8',
+  );
+  const clientWithBrain = new StdioMcpClient(
+    [`--data-dir=${pluginDataDir}`, `--exmind-port=${exmindPort}`],
+    { ANTIGRAVITY_LS_ADDRESS: '', ANTIGRAVITY_CSRF_TOKEN: '' },
+  );
+  t.after(async () => {
+    await clientWithBrain.close();
+    rmSync(appDataRoot, { recursive: true, force: true });
+  });
+  await clientWithBrain.request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+  clientWithBrain.notify('notifications/initialized');
+  const openBrain = await clientWithBrain.request('tools/call', {
+    name: 'open_mindmap',
+    arguments: { conversationId: 'conv-transcript' },
+  });
+  assert.equal(openBrain.structuredContent.conversationTitle, '实现导图标题自动提取功能');
 });
