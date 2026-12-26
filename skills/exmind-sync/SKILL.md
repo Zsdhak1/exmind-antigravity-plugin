@@ -30,3 +30,12 @@ description: >-
 ## 3. 冲突与离线处理
 - **`SESSION_CONFLICT`**：说明该节点正被另一活跃对话占用，优先在父节点下 `add_child_nodes` 补建子节点并绑定；仅在用户明确授权接管时才传 `forceTakeover: true`。
 - **`EXMIND_OFFLINE`**：ExMind 桌面端当前未启动，写入请求已自动暂存至侧边栏待补传队列（`outbox`）；告知用户重启 ExMind 后可在侧边栏一键补传。
+
+## 4. 批量更新与重排节点（`update_nodes`）
+- 用于在同一画布内按顺序原子批量改名、移动子树、调整同级顺序或折叠/展开节点；任一项校验失败则整批不生效。
+- **调用前先读版本**：必须先调用 `get_node_context` 读取目标项目的 `projectRevision`（不是全局 `revision`），作为 `expectedRevision` 传入。
+- **显式传参**：始终显式传入 `projectId`、`sheetId`、`expectedRevision` 与 `updates`（每项含 `nodeId` 及至少一个变更字段：`title` / `parentId` / `index` / `isCollapsed`）；Bridge 与 Hook 不会从当前会话绑定自动回填或注入 `sessionId` / `nodeId`。
+- **冲突与离线处理**：
+  - 返回 `VERSION_CONFLICT` / `REVISION_CONFLICT` 时，重新读取 `get_node_context` 核对最新结构与 `projectRevision` 后再重试。
+  - 返回 `EXMIND_OFFLINE` 时，`update_nodes` **不会**进入离线补传队列（`outbox`）；需先启动 ExMind 桌面端后再重试。
+  - 旧版桌面端未提供 `update_nodes` 能力时返回 `UNSUPPORTED`，需升级桌面端。

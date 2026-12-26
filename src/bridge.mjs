@@ -17,7 +17,7 @@ import { createStateStore } from './state-store.mjs';
 import { codexDataDir, outlineText } from './codex-host.mjs';
 
 const isCodex = typeof __EXMIND_CODEX__ !== 'undefined' && __EXMIND_CODEX__;
-const PLUGIN_VERSION = isCodex ? '0.1.3' : '0.4.0-m3';
+const PLUGIN_VERSION = isCodex ? '0.1.3' : '0.4.1';
 const APP_URI = isCodex ? `ui://exmind/${PLUGIN_VERSION}/sidebar.html` : 'ui://exmind/sidebar.html';
 const APP_MIME_TYPE = 'text/html;profile=mcp-app';
 const PREVIEW_NODE_LIMIT = 150;
@@ -442,6 +442,48 @@ function toolDefinitions() {
       },
     },
     {
+      name: 'update_nodes',
+      title: '批量更新与重排节点',
+      description:
+        '在同一画布按顺序原子批量改名、移动子树、调整同级顺序或折叠。必须先读取 get_node_context 获取 projectRevision 作为 expectedRevision；任一项无效则整批不生效。',
+      inputSchema: {
+        type: 'object',
+        required: ['projectId', 'sheetId', 'expectedRevision', 'updates'],
+        properties: {
+          projectId: { type: 'string', minLength: 1 },
+          sheetId: { type: 'string', minLength: 1 },
+          expectedRevision: {
+            type: 'integer',
+            description: '目标项目的 projectRevision（非全局 revision）',
+          },
+          updates: {
+            type: 'array',
+            minItems: 1,
+            items: {
+              type: 'object',
+              required: ['nodeId'],
+              minProperties: 2,
+              additionalProperties: false,
+              properties: {
+                nodeId: { type: 'string', minLength: 1 },
+                title: { type: 'string', minLength: 1 },
+                parentId: {
+                  type: 'string',
+                  description: '新父节点 ID；换父级且未指定 index 时追加到末尾',
+                },
+                index: {
+                  type: 'integer',
+                  minimum: 0,
+                  description: '移出原位置后的 0-based 插入位置；省略 parentId 时表示同级重排',
+                },
+                isCollapsed: { type: 'boolean' },
+              },
+            },
+          },
+        },
+      },
+    },
+    {
       name: 'unbind_harness_session',
       title: '解除节点会话绑定',
       description: '解除指定节点上的外部 AI 会话绑定并清理本地会话记录。',
@@ -694,11 +736,13 @@ async function handleProxiedWrite(toolName, rawArgs) {
   }
   const resolvedArgs = resolveTargetFromSession(rawArgs);
   const sessionId = resolveConversationId(resolvedArgs.sessionId);
-  if (
-    (toolName === 'bind_harness_session' || toolName === 'update_harness_todos') &&
+  const shouldAutoFillTitle =
     sessionId &&
-    (isCodex || typeof resolvedArgs.sessionTitle !== 'string' || !resolvedArgs.sessionTitle.trim())
-  ) {
+    (isCodex
+      ? toolName === 'bind_harness_session' || toolName === 'update_harness_todos'
+      : toolName === 'bind_harness_session' &&
+        (typeof resolvedArgs.sessionTitle !== 'string' || !resolvedArgs.sessionTitle.trim()));
+  if (shouldAutoFillTitle) {
     const autoTitle = await resolveSessionTitleFor(sessionId, resolvedArgs.sessionTitle);
     if (autoTitle) resolvedArgs.sessionTitle = autoTitle;
   }
@@ -809,6 +853,51 @@ const toolHandlers = {
   update_harness_todos: (rawArgs) => handleProxiedWrite('update_harness_todos', rawArgs),
   report_harness_result: (rawArgs) => handleProxiedWrite('report_harness_result', rawArgs),
   add_child_nodes: (rawArgs) => handleProxiedWrite('add_child_nodes', rawArgs),
+  update_nodes: async (rawArgs) => {
+    const health = await exmind.checkHealth();
+    if (!health.online) {
+      return asToolResponse(
+        {
+          ok: false,
+          code: 'EXMIND_OFFLINE',
+          error: health.error || 'ExMind 桌面端当前未启动或端口不可达',
+          recoveryHint: 'update_nodes 依赖乐观锁，离线时不会写入补传队列；请先启动 ExMind 桌面端后重试。',
+        },
+        true,
+      );
+    }
+    if (!health.capabilities.supportsUpdateNodes) {
+      return asToolResponse(
+        {
+          ok: false,
+          code: 'UNSUPPORTED',
+          error: '当前 ExMind 桌面端版本不支持 update_nodes，请升级桌面端',
+        },
+        true,
+      );
+    }
+    const payload = {};
+    if (rawArgs.projectId !== undefined) payload.projectId = rawArgs.projectId;
+    if (rawArgs.sheetId !== undefined) payload.sheetId = rawArgs.sheetId;
+    if (rawArgs.expectedRevision !== undefined) payload.expectedRevision = rawArgs.expectedRevision;
+    if (rawArgs.updates !== undefined) payload.updates = rawArgs.updates;
+    const res = await exmind.callMcpTool('update_nodes', payload);
+    if (
+      res.ok === false &&
+      res.code === 'RPC_ERROR' &&
+      /Unknown tool:\s*update_nodes/i.test(String(res.error || ''))
+    ) {
+      return asToolResponse(
+        {
+          ok: false,
+          code: 'UNSUPPORTED',
+          error: '当前 ExMind 桌面端版本不支持 update_nodes，请升级桌面端',
+        },
+        true,
+      );
+    }
+    return asToolResponse(res, res.ok === false);
+  },
   unbind_harness_session: (rawArgs) => handleProxiedWrite('unbind_harness_session', rawArgs),
 
   app_get_view_state: async (rawArgs) =>

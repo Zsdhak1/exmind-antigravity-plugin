@@ -257,6 +257,7 @@ export function createExMindClient({ port = 47831, exmindDataDir = resolveDefaul
       supportsBindingsQuery: caps.has('find_bindings'),
       supportsFocus: caps.has('focus_node'),
       supportsToggleDone: caps.has('node_toggle_done'),
+      supportsUpdateNodes: caps.has('update_nodes'),
     };
   }
 

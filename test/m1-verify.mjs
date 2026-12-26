@@ -107,10 +107,11 @@ function runHook(payload, dataDir) {
   return JSON.parse(res.stdout);
 }
 
-function createMockExMindServer({ legacy = false, bootId = 'boot_1', initialRevision = 1, activeProjectId = 'proj_b' } = {}) {
+function createMockExMindServer({ legacy = false, supportsUpdateNodes = true, bootId = 'boot_1', initialRevision = 1, activeProjectId = 'proj_b' } = {}) {
   let revision = initialRevision;
   let currentActiveProjectId = activeProjectId;
   const sseClients = new Set();
+  const recordedCalls = [];
   const projects = {
     proj_a: {
       id: 'proj_a',
@@ -194,7 +195,16 @@ function createMockExMindServer({ legacy = false, bootId = 'boot_1', initialRevi
         service: 'exmind-local-mcp',
         version: '1.2.0',
         bootId,
-        capabilities: ['multi_project', 'multi_sheet', 'snapshot_304', 'sse_events', 'find_bindings', 'focus_node', 'node_toggle_done'],
+        capabilities: [
+          'multi_project',
+          'multi_sheet',
+          'snapshot_304',
+          'sse_events',
+          'find_bindings',
+          'focus_node',
+          'node_toggle_done',
+          ...(supportsUpdateNodes ? ['update_nodes'] : []),
+        ],
         revision,
         activeProjectId: currentActiveProjectId,
         activeSheetId: 'sheet_1',
@@ -281,6 +291,7 @@ function createMockExMindServer({ legacy = false, bootId = 'boot_1', initialRevi
       const rpc = JSON.parse(await readBody(req));
       const toolName = rpc.params?.name;
       const args = rpc.params?.arguments || {};
+      recordedCalls.push({ toolName, args });
       const pid = args.projectId || 'proj_b';
       const sid = args.sheetId || 'sheet_1';
       const proj = projects[pid];
@@ -312,11 +323,35 @@ function createMockExMindServer({ legacy = false, bootId = 'boot_1', initialRevi
         node.harness = {
           ...(node.harness || {}),
           sessionId: args.sessionId || node.harness?.sessionId || '',
+          ...(typeof args.sessionTitle === 'string' && args.sessionTitle.trim()
+            ? { sessionTitle: args.sessionTitle.trim() }
+            : {}),
           status: args.status || node.harness?.status || 'running',
           todos: args.todos || [],
         };
         const rev = emitSse({ type: 'harness_updated', projectId: pid, sheetId: sid, nodeId: nid });
         payload = { ok: true, projectId: pid, sheetId: sid, nodeId: nid, revision: rev, harness: node.harness };
+      } else if (toolName === 'update_nodes') {
+        if (!supportsUpdateNodes) {
+          return writeJson(res, 200, {
+            jsonrpc: '2.0',
+            id: rpc.id,
+            error: { code: -32601, message: 'Unknown tool: update_nodes' },
+          });
+        }
+        if (!sheet) {
+          payload = { ok: false, code: 'SHEET_NOT_FOUND', error: `missing ${pid}/${sid}` };
+        } else {
+          const updatedNodeIds = [];
+          for (const u of args.updates || []) {
+            const target = sheet.nodes[u.nodeId];
+            if (target && typeof u.title === 'string') target.title = u.title;
+            if (target && typeof u.isCollapsed === 'boolean') target.isCollapsed = u.isCollapsed;
+            updatedNodeIds.push(u.nodeId);
+          }
+          const rev = emitSse({ type: 'nodes_updated', projectId: pid, sheetId: sid });
+          payload = { ok: true, projectId: pid, sheetId: sid, updatedNodeIds, revision: rev, projectRevision: rev };
+        }
       } else if (toolName === 'report_harness_result' && node) {
         node.harness = { ...(node.harness || {}), status: args.status, summary: args.summary };
         if (args.markNodeDone) { node.isTask = true; node.isDone = true; }
@@ -340,6 +375,7 @@ function createMockExMindServer({ legacy = false, bootId = 'boot_1', initialRevi
 
   return {
     projects,
+    recordedCalls,
     emitSse,
     setActiveProjectId: (id) => { currentActiveProjectId = id; },
     listen: (port = 0) => new Promise((r) => server.listen(port, '127.0.0.1', () => r(server.address().port))),
@@ -742,4 +778,141 @@ test('M1 Auto-Resolve sessionTitle via ConversationService & hook-state fallback
     arguments: { conversationId: 'conv-transcript' },
   });
   assert.equal(openBrain.structuredContent.conversationTitle, '实现导图标题自动提取功能');
+});
+
+test('M1 update_nodes Schema, Strict Forwarding, Offline No-Outbox, Legacy UNSUPPORTED & sessionTitle Preservation', async (t) => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'exmind-m1-update-nodes-'));
+  const mock = createMockExMindServer({ supportsUpdateNodes: true, initialRevision: 3 });
+  const port = await mock.listen(0);
+  const client = new StdioMcpClient(
+    [`--data-dir=${tempDir}`, `--exmind-port=${port}`],
+    { ANTIGRAVITY_LS_ADDRESS: '', ANTIGRAVITY_CSRF_TOKEN: '' },
+  );
+  let legacyMock = null;
+  let legacyClient = null;
+  t.after(async () => {
+    await client.close();
+    if (legacyClient) await legacyClient.close();
+    await mock.close().catch(() => {});
+    if (legacyMock) await legacyMock.close().catch(() => {});
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  await client.request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+  client.notify('notifications/initialized');
+
+  // 1. tools/list schema matches desktop contract
+  const listed = await client.request('tools/list', {});
+  const def = listed.tools.find((tool) => tool.name === 'update_nodes');
+  assert.ok(def, 'update_nodes must be registered in tools/list');
+  assert.deepEqual(def.inputSchema.required, ['projectId', 'sheetId', 'expectedRevision', 'updates']);
+  const itemSchema = def.inputSchema.properties.updates.items;
+  assert.deepEqual(itemSchema.required, ['nodeId']);
+  assert.equal(itemSchema.minProperties, 2);
+  assert.equal(itemSchema.additionalProperties, false);
+  assert.equal(itemSchema.properties.index.minimum, 0);
+
+  // 2. Bind c-upd to proj_b / b1 with explicit sessionTitle
+  const explicitTitle = '按 de-ai-ui 规范统一右侧面板';
+  const bindRes = await client.request('tools/call', {
+    name: 'bind_harness_session',
+    arguments: {
+      projectId: 'proj_b',
+      sheetId: 'sheet_1',
+      nodeId: 'b1',
+      harnessName: 'Antigravity',
+      sessionId: 'c-upd',
+      sessionTitle: explicitTitle,
+    },
+  });
+  assert.equal(bindRes.structuredContent.ok, true);
+  const sessBefore = JSON.parse(readFileSync(join(tempDir, 'sessions', 'c-upd.json'), 'utf8'));
+
+  // 3. update_nodes forwards ONLY { projectId, sheetId, expectedRevision, updates } without sessionId/nodeId or binding pollution
+  const updRes = await client.request('tools/call', {
+    name: 'update_nodes',
+    arguments: {
+      projectId: 'proj_a',
+      sheetId: 'sheet_1',
+      expectedRevision: 4,
+      sessionId: 'c-upd',
+      nodeId: 'b1',
+      updates: [{ nodeId: 'a1', title: '新任务 A1', isCollapsed: true }],
+    },
+  });
+  assert.equal(updRes.isError, undefined);
+  assert.equal(updRes.structuredContent.ok, true);
+  assert.deepEqual(updRes.structuredContent.updatedNodeIds, ['a1']);
+  assert.equal(typeof updRes.structuredContent.revision, 'number');
+  assert.equal(typeof updRes.structuredContent.projectRevision, 'number');
+  const forwarded = mock.recordedCalls.filter((c) => c.toolName === 'update_nodes').at(-1);
+  assert.deepEqual(Object.keys(forwarded.args).sort(), ['expectedRevision', 'projectId', 'sheetId', 'updates']);
+  assert.deepEqual(forwarded.args, {
+    projectId: 'proj_a',
+    sheetId: 'sheet_1',
+    expectedRevision: 4,
+    updates: [{ nodeId: 'a1', title: '新任务 A1', isCollapsed: true }],
+  });
+  const sessAfter = JSON.parse(readFileSync(join(tempDir, 'sessions', 'c-upd.json'), 'utf8'));
+  assert.deepEqual(sessAfter.binding, sessBefore.binding, 'update_nodes must not mutate session binding');
+
+  // 4. update_harness_todos omitting sessionTitle preserves existing bound title even when hook-state has fallback title
+  mkdirSync(join(tempDir, 'hook-state'), { recursive: true });
+  writeFileSync(
+    join(tempDir, 'hook-state', 'c-upd.json'),
+    JSON.stringify({ conversationId: 'c-upd', sessionTitle: '晚上好啊，该进行愉快的项目开发了…' }),
+    'utf8',
+  );
+  const todoRes = await client.request('tools/call', {
+    name: 'update_harness_todos',
+    arguments: {
+      sessionId: 'c-upd',
+      todos: [{ title: '检查标题保留', isDone: true }],
+    },
+  });
+  assert.equal(todoRes.structuredContent.ok, true);
+  const todoCall = mock.recordedCalls.filter((c) => c.toolName === 'update_harness_todos').at(-1);
+  assert.equal(todoCall.args.sessionTitle, undefined, 'Bridge must not auto-inject sessionTitle on update_harness_todos');
+  assert.equal(mock.projects.proj_b.sheets[0].nodes.b1.harness.sessionTitle, explicitTitle);
+  const sessAfterTodo = JSON.parse(readFileSync(join(tempDir, 'sessions', 'c-upd.json'), 'utf8'));
+  assert.equal(sessAfterTodo.binding.sessionTitle, explicitTitle);
+
+  // 5. Offline returns EXMIND_OFFLINE (isError: true) and does NOT write outbox
+  await mock.close();
+  const offlineRes = await client.request('tools/call', {
+    name: 'update_nodes',
+    arguments: {
+      projectId: 'proj_a',
+      sheetId: 'sheet_1',
+      expectedRevision: 5,
+      updates: [{ nodeId: 'a1', title: '离线修改' }],
+    },
+  });
+  assert.equal(offlineRes.isError, true);
+  assert.equal(offlineRes.structuredContent.ok, false);
+  assert.equal(offlineRes.structuredContent.code, 'EXMIND_OFFLINE');
+  assert.equal(offlineRes.structuredContent.queuedInOutbox, undefined);
+  assert.equal(existsSync(join(tempDir, 'outbox', 'c-upd.json')), false, 'update_nodes must never enqueue outbox');
+
+  // 6. Online desktop without update_nodes capability returns structured UNSUPPORTED
+  legacyMock = createMockExMindServer({ supportsUpdateNodes: false });
+  const legacyPort = await legacyMock.listen(0);
+  legacyClient = new StdioMcpClient(
+    [`--data-dir=${tempDir}`, `--exmind-port=${legacyPort}`],
+    { ANTIGRAVITY_LS_ADDRESS: '', ANTIGRAVITY_CSRF_TOKEN: '' },
+  );
+  await legacyClient.request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+  legacyClient.notify('notifications/initialized');
+  const unsupRes = await legacyClient.request('tools/call', {
+    name: 'update_nodes',
+    arguments: {
+      projectId: 'proj_a',
+      sheetId: 'sheet_1',
+      expectedRevision: 1,
+      updates: [{ nodeId: 'a1', title: '旧版测试' }],
+    },
+  });
+  assert.equal(unsupRes.isError, true);
+  assert.equal(unsupRes.structuredContent.ok, false);
+  assert.equal(unsupRes.structuredContent.code, 'UNSUPPORTED');
 });

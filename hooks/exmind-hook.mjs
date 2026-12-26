@@ -295,6 +295,16 @@ async function main() {
         typeof toolArgs.ToolName === 'string' ? toolArgs.ToolName.trim() : '';
       const mcpTarget = mcpToolName ? `${EXMIND_SERVER_NAME}/${mcpToolName}` : EXMIND_SERVER_NAME;
 
+      const existingArgs =
+        toolArgs.Arguments && typeof toolArgs.Arguments === 'object'
+          ? { ...toolArgs.Arguments }
+          : {};
+      const explicitArgTitle =
+        !isCodex &&
+        typeof existingArgs.sessionTitle === 'string' &&
+        existingArgs.sessionTitle.trim()
+          ? existingArgs.sessionTitle.trim()
+          : '';
       const existingHookState = conversationId ? readHookState(dataDir, conversationId) : null;
       const resolvedTitle = conversationId
         ? await resolveHookSessionTitle(dataDir, conversationId, existingHookState, {
@@ -307,7 +317,7 @@ async function main() {
       if (conversationId) {
         updateHookState(dataDir, conversationId, (prev) => ({
           ...prev,
-          sessionTitle: resolvedTitle || prev.sessionTitle,
+          sessionTitle: explicitArgTitle || resolvedTitle || prev.sessionTitle,
           workspacePaths: workspacePaths.length > 0 ? workspacePaths : prev.workspacePaths,
           artifactDirectoryPath: artifactDirectoryPath || prev.artifactDirectoryPath,
           transcriptPath: transcriptPath || prev.transcriptPath,
@@ -320,10 +330,6 @@ async function main() {
         if (!isCodex) updateActiveSessionPointer(dataDir, conversationId, workspacePaths, nowIso);
       }
 
-      const existingArgs =
-        toolArgs.Arguments && typeof toolArgs.Arguments === 'object'
-          ? { ...toolArgs.Arguments }
-          : {};
       let mutated = false;
 
       if (isCodex && mcpToolName === 'app_replay_outbox' && !existingArgs.conversationId) {
@@ -358,10 +364,13 @@ async function main() {
           mutated = true;
         }
 
+        const allowAutoTitle = isCodex
+          ? (mcpToolName === 'bind_harness_session' || mcpToolName === 'update_harness_todos') &&
+            existingArgs.sessionId === conversationId
+          : mcpToolName === 'bind_harness_session';
         if (
-          (mcpToolName === 'bind_harness_session' ||
-            mcpToolName === 'update_harness_todos') &&
-          resolvedTitle && (!isCodex || existingArgs.sessionId === conversationId) &&
+          allowAutoTitle &&
+          resolvedTitle &&
           (typeof existingArgs.sessionTitle !== 'string' ||
             !existingArgs.sessionTitle.trim())
         ) {

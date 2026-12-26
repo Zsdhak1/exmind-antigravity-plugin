@@ -470,4 +470,72 @@ test('M3 Hook Auto-Injects sessionTitle from ConversationService & Preserves Exp
     noLsEnv,
   );
   assert.equal(fromLastInputOut.parsed.overwrite?.Arguments?.sessionTitle, '查看当前任务进度');
+
+  // PreToolUse must NOT mutate update_nodes arguments, while still recording the event
+  const updateNodesArgs = {
+    projectId: 'proj_a',
+    sheetId: 'sheet_1',
+    expectedRevision: 2,
+    updates: [{ nodeId: 'a1', title: '新标题' }],
+  };
+  const updateNodesOut = await runHookAsync(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-h-upd',
+      lastUserInput: '整理路线图',
+      workspacePaths: ['G:\\ExMind'],
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: { ServerName: 'exmind_bridge', ToolName: 'update_nodes', Arguments: updateNodesArgs },
+      },
+    },
+    tempDir,
+    noLsEnv,
+  );
+  assert.deepEqual(updateNodesOut.parsed, {});
+  const updHookState = JSON.parse(readFileSync(join(tempDir, 'hook-state', 'conv-h-upd.json'), 'utf8'));
+  assert.ok(updHookState.events.some((e) => e.mcpTarget === 'exmind_bridge/update_nodes'));
+
+  // update_harness_todos omitting sessionTitle must NOT get sessionTitle injected
+  const todoWithSessionOut = await runHookAsync(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-h-tr',
+      lastUserInput: '晚上好啊，该进行愉快的项目开发了…',
+      workspacePaths: ['G:\\ExMind'],
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: {
+          ServerName: 'exmind_bridge',
+          ToolName: 'update_harness_todos',
+          Arguments: { sessionId: 'conv-h-tr', todos: [{ title: 't1', isDone: true }] },
+        },
+      },
+    },
+    tempDir,
+    noLsEnv,
+  );
+  assert.deepEqual(todoWithSessionOut.parsed, {});
+
+  const todoNoSessionOut = await runHookAsync(
+    {
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-h-tr',
+      lastUserInput: '晚上好啊，该进行愉快的项目开发了…',
+      workspacePaths: ['G:\\ExMind'],
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: {
+          ServerName: 'exmind_bridge',
+          ToolName: 'update_harness_todos',
+          Arguments: { todos: [{ title: 't2', isDone: false }] },
+        },
+      },
+    },
+    tempDir,
+    noLsEnv,
+  );
+  assert.equal(todoNoSessionOut.parsed.decision, 'allow');
+  assert.equal(todoNoSessionOut.parsed.overwrite?.Arguments?.sessionId, 'conv-h-tr');
+  assert.equal(todoNoSessionOut.parsed.overwrite?.Arguments?.sessionTitle, undefined);
 });

@@ -14882,7 +14882,8 @@ function createExMindClient({ port = 47831, exmindDataDir: exmindDataDir2 = reso
       supportsSse: caps.has("sse_events"),
       supportsBindingsQuery: caps.has("find_bindings"),
       supportsFocus: caps.has("focus_node"),
-      supportsToggleDone: caps.has("node_toggle_done")
+      supportsToggleDone: caps.has("node_toggle_done"),
+      supportsUpdateNodes: caps.has("update_nodes")
     };
   }
   function notifyWaiters(eventData, { forceRestart = false } = {}) {
@@ -15725,7 +15726,7 @@ function outlineText(view) {
 
 // src/bridge.mjs
 var isCodex = false;
-var PLUGIN_VERSION = isCodex ? "0.1.3" : "0.4.0-m3";
+var PLUGIN_VERSION = isCodex ? "0.1.3" : "0.4.1";
 var APP_URI = isCodex ? `ui://exmind/${PLUGIN_VERSION}/sidebar.html` : "ui://exmind/sidebar.html";
 var APP_MIME_TYPE = "text/html;profile=mcp-app";
 var PREVIEW_NODE_LIMIT = 150;
@@ -16106,6 +16107,47 @@ function toolDefinitions() {
       }
     },
     {
+      name: "update_nodes",
+      title: "\u6279\u91CF\u66F4\u65B0\u4E0E\u91CD\u6392\u8282\u70B9",
+      description: "\u5728\u540C\u4E00\u753B\u5E03\u6309\u987A\u5E8F\u539F\u5B50\u6279\u91CF\u6539\u540D\u3001\u79FB\u52A8\u5B50\u6811\u3001\u8C03\u6574\u540C\u7EA7\u987A\u5E8F\u6216\u6298\u53E0\u3002\u5FC5\u987B\u5148\u8BFB\u53D6 get_node_context \u83B7\u53D6 projectRevision \u4F5C\u4E3A expectedRevision\uFF1B\u4EFB\u4E00\u9879\u65E0\u6548\u5219\u6574\u6279\u4E0D\u751F\u6548\u3002",
+      inputSchema: {
+        type: "object",
+        required: ["projectId", "sheetId", "expectedRevision", "updates"],
+        properties: {
+          projectId: { type: "string", minLength: 1 },
+          sheetId: { type: "string", minLength: 1 },
+          expectedRevision: {
+            type: "integer",
+            description: "\u76EE\u6807\u9879\u76EE\u7684 projectRevision\uFF08\u975E\u5168\u5C40 revision\uFF09"
+          },
+          updates: {
+            type: "array",
+            minItems: 1,
+            items: {
+              type: "object",
+              required: ["nodeId"],
+              minProperties: 2,
+              additionalProperties: false,
+              properties: {
+                nodeId: { type: "string", minLength: 1 },
+                title: { type: "string", minLength: 1 },
+                parentId: {
+                  type: "string",
+                  description: "\u65B0\u7236\u8282\u70B9 ID\uFF1B\u6362\u7236\u7EA7\u4E14\u672A\u6307\u5B9A index \u65F6\u8FFD\u52A0\u5230\u672B\u5C3E"
+                },
+                index: {
+                  type: "integer",
+                  minimum: 0,
+                  description: "\u79FB\u51FA\u539F\u4F4D\u7F6E\u540E\u7684 0-based \u63D2\u5165\u4F4D\u7F6E\uFF1B\u7701\u7565 parentId \u65F6\u8868\u793A\u540C\u7EA7\u91CD\u6392"
+                },
+                isCollapsed: { type: "boolean" }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       name: "unbind_harness_session",
       title: "\u89E3\u9664\u8282\u70B9\u4F1A\u8BDD\u7ED1\u5B9A",
       description: "\u89E3\u9664\u6307\u5B9A\u8282\u70B9\u4E0A\u7684\u5916\u90E8 AI \u4F1A\u8BDD\u7ED1\u5B9A\u5E76\u6E05\u7406\u672C\u5730\u4F1A\u8BDD\u8BB0\u5F55\u3002",
@@ -16357,7 +16399,8 @@ async function handleProxiedWrite(toolName, rawArgs) {
   }
   const resolvedArgs = resolveTargetFromSession(rawArgs);
   const sessionId = resolveConversationId(resolvedArgs.sessionId);
-  if ((toolName === "bind_harness_session" || toolName === "update_harness_todos") && sessionId && (isCodex || typeof resolvedArgs.sessionTitle !== "string" || !resolvedArgs.sessionTitle.trim())) {
+  const shouldAutoFillTitle = sessionId && (isCodex ? toolName === "bind_harness_session" || toolName === "update_harness_todos" : toolName === "bind_harness_session" && (typeof resolvedArgs.sessionTitle !== "string" || !resolvedArgs.sessionTitle.trim()));
+  if (shouldAutoFillTitle) {
     const autoTitle = await resolveSessionTitleFor(sessionId, resolvedArgs.sessionTitle);
     if (autoTitle) resolvedArgs.sessionTitle = autoTitle;
   }
@@ -16460,6 +16503,47 @@ var toolHandlers = {
   update_harness_todos: (rawArgs) => handleProxiedWrite("update_harness_todos", rawArgs),
   report_harness_result: (rawArgs) => handleProxiedWrite("report_harness_result", rawArgs),
   add_child_nodes: (rawArgs) => handleProxiedWrite("add_child_nodes", rawArgs),
+  update_nodes: async (rawArgs) => {
+    const health = await exmind.checkHealth();
+    if (!health.online) {
+      return asToolResponse(
+        {
+          ok: false,
+          code: "EXMIND_OFFLINE",
+          error: health.error || "ExMind \u684C\u9762\u7AEF\u5F53\u524D\u672A\u542F\u52A8\u6216\u7AEF\u53E3\u4E0D\u53EF\u8FBE",
+          recoveryHint: "update_nodes \u4F9D\u8D56\u4E50\u89C2\u9501\uFF0C\u79BB\u7EBF\u65F6\u4E0D\u4F1A\u5199\u5165\u8865\u4F20\u961F\u5217\uFF1B\u8BF7\u5148\u542F\u52A8 ExMind \u684C\u9762\u7AEF\u540E\u91CD\u8BD5\u3002"
+        },
+        true
+      );
+    }
+    if (!health.capabilities.supportsUpdateNodes) {
+      return asToolResponse(
+        {
+          ok: false,
+          code: "UNSUPPORTED",
+          error: "\u5F53\u524D ExMind \u684C\u9762\u7AEF\u7248\u672C\u4E0D\u652F\u6301 update_nodes\uFF0C\u8BF7\u5347\u7EA7\u684C\u9762\u7AEF"
+        },
+        true
+      );
+    }
+    const payload = {};
+    if (rawArgs.projectId !== void 0) payload.projectId = rawArgs.projectId;
+    if (rawArgs.sheetId !== void 0) payload.sheetId = rawArgs.sheetId;
+    if (rawArgs.expectedRevision !== void 0) payload.expectedRevision = rawArgs.expectedRevision;
+    if (rawArgs.updates !== void 0) payload.updates = rawArgs.updates;
+    const res = await exmind.callMcpTool("update_nodes", payload);
+    if (res.ok === false && res.code === "RPC_ERROR" && /Unknown tool:\s*update_nodes/i.test(String(res.error || ""))) {
+      return asToolResponse(
+        {
+          ok: false,
+          code: "UNSUPPORTED",
+          error: "\u5F53\u524D ExMind \u684C\u9762\u7AEF\u7248\u672C\u4E0D\u652F\u6301 update_nodes\uFF0C\u8BF7\u5347\u7EA7\u684C\u9762\u7AEF"
+        },
+        true
+      );
+    }
+    return asToolResponse(res, res.ok === false);
+  },
   unbind_harness_session: (rawArgs) => handleProxiedWrite("unbind_harness_session", rawArgs),
   app_get_view_state: async (rawArgs) => asToolResponse(
     await buildViewState({

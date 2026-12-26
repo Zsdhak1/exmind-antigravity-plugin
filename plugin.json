@@ -1,7 +1,7 @@
 {
   "name": "exmind",
   "displayName": "ExMind 思维导图",
-  "version": "0.4.0-m3",
+  "version": "0.4.1",
   "description": "ExMind 思维导图 Antigravity 侧边栏与任务状态联动插件（M3：交互式导图/大纲双模视图 + 自动同步提醒与防漏收尾闭环）。",
   "suggestedPrompts": [
     "打开 ExMind 导图侧边栏查看当前对话关联的思维导图",
