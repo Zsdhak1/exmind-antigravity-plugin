@@ -7252,8 +7252,8 @@ var require_dist = __commonJS({
 
 // src/bridge.mjs
 var import_node_fs5 = require("node:fs");
-var import_node_os2 = require("node:os");
-var import_node_path5 = require("node:path");
+var import_node_os3 = require("node:os");
+var import_node_path6 = require("node:path");
 
 // node_modules/zod/v4/core/core.js
 var NEVER = Object.freeze({
@@ -15694,9 +15694,39 @@ function createStateStore(dataDir2) {
   };
 }
 
+// src/codex-host.mjs
+var import_node_os2 = require("node:os");
+var import_node_path5 = require("node:path");
+function codexDataDir() {
+  return process.env.EXMIND_CODEX_DATA || (0, import_node_path5.join)(process.env.CODEX_HOME || (0, import_node_path5.join)((0, import_node_os2.homedir)(), ".codex"), "exmind");
+}
+function outlineText(view) {
+  const nodes = view.snapshot?.nodes;
+  if (!nodes?.length) return JSON.stringify(view);
+  const lines = nodes.map((n) => {
+    const check2 = n.isTask ? n.isDone ? "[x] " : "[ ] " : "";
+    const indent = "  ".repeat(Math.max(0, Math.min(20, Number(n.depth) || 0)));
+    return indent + "- " + check2 + n.title + " (" + n.id + ")" + (n.harness?.status ? " \xB7 " + n.harness.status : "");
+  });
+  return [
+    JSON.stringify({
+      connection: view.connectionState,
+      projectId: view.snapshot.projectId,
+      sheetId: view.snapshot.sheetId,
+      conversationId: view.conversationId,
+      binding: view.binding,
+      outboxCount: view.outboxCount,
+      truncated: view.snapshot.nodesTruncated,
+      focusNodeId: view.focusNodeId
+    }),
+    ...lines
+  ].join("\n");
+}
+
 // src/bridge.mjs
-var PLUGIN_VERSION = "0.4.0-m3";
-var APP_URI = "ui://exmind/sidebar.html";
+var isCodex = false;
+var PLUGIN_VERSION = isCodex ? "0.1.3" : "0.4.0-m3";
+var APP_URI = isCodex ? `ui://exmind/${PLUGIN_VERSION}/sidebar.html` : "ui://exmind/sidebar.html";
 var APP_MIME_TYPE = "text/html;profile=mcp-app";
 var PREVIEW_NODE_LIMIT = 150;
 function computeAllTodosDone(todos) {
@@ -15719,8 +15749,9 @@ function parseArgs(argv) {
       exmindDataDir2 = arg.slice("--exmind-data-dir=".length).trim();
     }
   }
+  if (!dataDir2 && isCodex) dataDir2 = codexDataDir();
   if (!dataDir2) {
-    dataDir2 = (process.env.PLUGIN_DATA || "").trim() || (0, import_node_path5.join)((0, import_node_os2.tmpdir)(), "exmind-antigravity");
+    dataDir2 = (process.env.PLUGIN_DATA || "").trim() || (0, import_node_path6.join)((0, import_node_os3.tmpdir)(), "exmind-antigravity");
   }
   if (!Number.isFinite(exmindPort2) || exmindPort2 <= 0 || exmindPort2 > 65535) {
     exmindPort2 = 47831;
@@ -15733,26 +15764,26 @@ var exmind = createExMindClient({ port: exmindPort, exmindDataDir });
 var titleResolver = createConversationTitleResolver({ dataDir });
 async function resolveSessionTitleFor(conversationId, explicitTitle = "") {
   const cleanExplicit = typeof explicitTitle === "string" ? explicitTitle.trim() : "";
-  if (cleanExplicit) {
+  if (cleanExplicit && !isCodex) {
     titleResolver.seed(conversationId, cleanExplicit);
     return cleanExplicit;
   }
   if (!conversationId) return "";
   const session = store.getSessionState(conversationId);
-  return await titleResolver.resolve(conversationId, session?.sessionTitle || "", {
+  return await titleResolver.resolve(conversationId, cleanExplicit || session?.sessionTitle || "", {
     transcriptPath: session?.transcriptPath || "",
     artifactDirectoryPath: session?.artifactDirectoryPath || ""
   });
 }
 function readSidebarHtml() {
   const overridePath = (process.env.EXMIND_APP_HTML || "").trim();
-  const htmlPath = overridePath || (0, import_node_path5.join)(__dirname, "ui", "sidebar.html");
+  const htmlPath = overridePath || (0, import_node_path6.join)(__dirname, "ui", "sidebar.html");
   return (0, import_node_fs5.readFileSync)(htmlPath, "utf8");
 }
 function resolveConversationId(explicitId) {
   const clean = typeof explicitId === "string" ? explicitId.trim() : "";
   if (clean) return clean;
-  return store.getActiveSession()?.conversationId || "";
+  return isCodex ? "" : store.getActiveSession()?.conversationId || "";
 }
 function resolveTargetFromSession(args) {
   const sessionId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
@@ -15791,7 +15822,7 @@ function persistSyncedBinding(sessionId, toolName, args, res, { syncAction = too
 async function resolveBindingContext({ conversationId, projectId, sheetId }) {
   const resolvedConvId = resolveConversationId(conversationId);
   const session = resolvedConvId ? store.getSessionState(resolvedConvId) : null;
-  const workspacePath = session?.workspacePaths?.[0] || store.getActiveSession()?.workspacePaths?.[0] || "";
+  const workspacePath = session?.workspacePaths?.[0] || (isCodex ? "" : store.getActiveSession()?.workspacePaths?.[0]) || "";
   const wsDefault = workspacePath ? store.getWorkspaceDefault(workspacePath) : null;
   let bindingMode = "preview_unbound";
   const binding = session?.binding || null;
@@ -15924,13 +15955,13 @@ async function buildViewState({ conversationId, projectId, sheetId, sinceRevisio
 }
 function asToolResponse(payload, isError = false) {
   return {
-    content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+    content: [{ type: "text", text: isCodex && payload?.snapshot ? outlineText(payload) : JSON.stringify(payload, null, 2) }],
     structuredContent: payload,
     ...isError ? { isError: true } : {}
   };
 }
 function toolDefinitions() {
-  return [
+  const tools = [
     {
       name: "open_mindmap",
       title: "ExMind \u5BFC\u56FE",
@@ -16292,12 +16323,42 @@ function toolDefinitions() {
       _meta: { ui: { visibility: ["app"] } }
     }
   ];
+  if (isCodex) {
+    for (const tool of tools) {
+      if (tool.name === "open_mindmap") {
+        tool._meta = { ui: { resourceUri: APP_URI }, "openai/outputTemplate": APP_URI };
+        tool.description = "\u67E5\u770B ExMind \u4EA4\u4E92\u5BFC\u56FE\u6216\u6587\u5B57\u5927\u7EB2\uFF0C\u5305\u542B\u8282\u70B9\u7F16\u53F7\u4E0E\u8FDB\u5EA6\u3002";
+      }
+      if (tool.name === "bind_harness_session") {
+        delete tool.inputSchema.required;
+        tool.inputSchema.properties.harnessName = { type: "string", const: "Codex" };
+      }
+      if (tool.name === "app_replay_outbox") delete tool.inputSchema.required;
+      if (tool.inputSchema.properties?.sessionTitle) {
+        tool.inputSchema.properties.sessionTitle.description = "\u81EA\u52A8\u8BFB\u53D6 Codex \u5BF9\u8BDD\u6807\u9898\u3002\u8BF7\u7559\u7A7A\uFF0C\u4EFB\u52A1\u63CF\u8FF0\u8BF7\u586B\u5165 summary\u3002";
+      }
+      if (["app_replay_outbox", "app_set_workspace_default"].includes(tool.name)) {
+        tool._meta.ui.visibility = ["model", "app"];
+        tool.title = tool.title.replace("\uFF08\u4EC5 UI\uFF09", "");
+      }
+      tool.description = tool.description.replace("Antigravity", "Codex").replace("PLUGIN_DATA", "\u672C\u5730\u63D2\u4EF6\u76EE\u5F55");
+    }
+  }
+  return tools;
 }
 async function handleProxiedWrite(toolName, rawArgs) {
+  if (isCodex && toolName !== "add_child_nodes") {
+    if (!String(rawArgs.sessionId || "").trim()) {
+      return asToolResponse({ ok: false, code: "SESSION_REQUIRED", error: "\u8BF7\u4FE1\u4EFB ExMind \u94A9\u5B50\u6216\u63D0\u4F9B\u5F53\u524D Codex sessionId\u3002" }, true);
+    }
+    if (toolName === "bind_harness_session" || toolName === "update_harness_todos") {
+      rawArgs = { ...rawArgs, harnessName: "Codex" };
+    }
+  }
   const resolvedArgs = resolveTargetFromSession(rawArgs);
   const sessionId = resolveConversationId(resolvedArgs.sessionId);
-  if ((toolName === "bind_harness_session" || toolName === "update_harness_todos") && sessionId && (typeof resolvedArgs.sessionTitle !== "string" || !resolvedArgs.sessionTitle.trim())) {
-    const autoTitle = await resolveSessionTitleFor(sessionId);
+  if ((toolName === "bind_harness_session" || toolName === "update_harness_todos") && sessionId && (isCodex || typeof resolvedArgs.sessionTitle !== "string" || !resolvedArgs.sessionTitle.trim())) {
+    const autoTitle = await resolveSessionTitleFor(sessionId, resolvedArgs.sessionTitle);
     if (autoTitle) resolvedArgs.sessionTitle = autoTitle;
   }
   const res = await exmind.callMcpTool(toolName, resolvedArgs);
@@ -16434,6 +16495,7 @@ var toolHandlers = {
   },
   app_replay_outbox: async (rawArgs) => {
     const conversationId = String(rawArgs.conversationId || "").trim();
+    if (isCodex && !conversationId) return asToolResponse({ ok: false, code: "SESSION_REQUIRED" }, true);
     const entries = store.getOutbox(conversationId);
     if (entries.length === 0) {
       return asToolResponse({ ok: true, replayedCount: 0, remainingCount: 0, entries: [] });
@@ -16444,6 +16506,10 @@ var toolHandlers = {
     for (let i = 0; i < entries.length; i += 1) {
       const entry = entries[i];
       const replayArgs = rawArgs.forceTakeover && entry.toolName === "bind_harness_session" ? { ...entry.args, forceTakeover: true } : entry.args;
+      if (isCodex && ["bind_harness_session", "update_harness_todos"].includes(entry.toolName)) {
+        const title = await resolveSessionTitleFor(replayArgs.sessionId || conversationId, replayArgs.sessionTitle);
+        if (title) replayArgs.sessionTitle = title;
+      }
       const res = await exmind.callMcpTool(entry.toolName, replayArgs);
       if (res.ok !== false) {
         replayedCount += 1;
@@ -16482,14 +16548,14 @@ var toolHandlers = {
     const sessions = store.listSessions();
     const enriched = await Promise.all(
       sessions.map(async (s, idx) => {
-        if (s.sessionTitle || idx >= 10) return s;
+        if (!isCodex && (s.sessionTitle || idx >= 10)) return s;
         const resolved = await resolveSessionTitleFor(s.conversationId, "");
         return resolved ? { ...s, sessionTitle: resolved } : s;
       })
     );
     return asToolResponse({
       ok: true,
-      activeConversationId: store.getActiveSession()?.conversationId || "",
+      activeConversationId: resolveConversationId(),
       sessions: enriched
     });
   },
@@ -16504,7 +16570,7 @@ var toolHandlers = {
       ...rawArgs.projectId ? { projectId: rawArgs.projectId } : {},
       ...rawArgs.sheetId ? { sheetId: rawArgs.sheetId } : {},
       nodeId,
-      harnessName: "Antigravity",
+      harnessName: isCodex ? "Codex" : "Antigravity",
       sessionId: conversationId,
       ...sessionTitle ? { sessionTitle } : {},
       ...rawArgs.workspacePath ? { workspacePath: rawArgs.workspacePath } : {},
@@ -16619,12 +16685,13 @@ var server = new Server(
   { name: "exmind-bridge", version: PLUGIN_VERSION },
   { capabilities: { tools: {}, resources: {} } }
 );
+server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
 server.setRequestHandler(ListResourcesRequestSchema, async () => ({
   resources: [
     {
       uri: APP_URI,
       name: "ExMind Sidebar Mind Map",
-      description: "ExMind Antigravity \u4FA7\u8FB9\u680F\u601D\u7EF4\u5BFC\u56FE\u4E0E\u4EFB\u52A1\u72B6\u6001\u534F\u540C\u89C6\u56FE\u3002",
+      description: isCodex ? "ExMind Codex \u601D\u7EF4\u5BFC\u56FE\u4E0E\u4EFB\u52A1\u8FDB\u5EA6" : "ExMind Antigravity \u4FA7\u8FB9\u680F\u601D\u7EF4\u5BFC\u56FE\u4E0E\u4EFB\u52A1\u72B6\u6001\u534F\u540C\u89C6\u56FE\u3002",
       mimeType: APP_MIME_TYPE,
       _meta: { ui: { prefersBorder: false } }
     }

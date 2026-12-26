@@ -18,6 +18,9 @@ import {
   writeJsonAtomic,
 } from '../src/shared-fs.mjs';
 
+const isCodex = typeof __EXMIND_CODEX__ !== 'undefined' && __EXMIND_CODEX__;
+let host;
+let codexEvent;
 const MAX_SESSION_EVENTS = 60;
 const EXMIND_SERVER_NAME = 'exmind_bridge';
 const HEALTH_TIMEOUT_MS = 300;
@@ -42,6 +45,7 @@ function readStdinUtf8() {
 }
 
 function resolveDataDir() {
+  if (isCodex) return host.codexDataDir();
   const raw = (process.env.PLUGIN_DATA || '').trim();
   if (raw) return raw;
   return join(tmpdir(), 'exmind-antigravity');
@@ -73,10 +77,11 @@ async function resolveHookSessionTitle(
     typeof existingHookState?.sessionTitle === 'string'
       ? existingHookState.sessionTitle.trim()
       : '';
-  if (existing) return existing;
+  if (existing && !isCodex) return existing;
 
   const fromApi = await fetchConversationTitle(conversationId, { timeoutMs: 400 });
   if (fromApi) return fromApi;
+  if (existing) return existing;
 
   const fromTranscript = extractTitleFromTranscript({
     transcriptPath: transcriptPath || existingHookState?.transcriptPath || '',
@@ -159,7 +164,7 @@ async function probeExMindHealth(port, timeoutMs = HEALTH_TIMEOUT_MS) {
 }
 
 function emit(obj) {
-  process.stdout.write(JSON.stringify(obj));
+  process.stdout.write(JSON.stringify(isCodex && host ? host.codexHookOutput(codexEvent, obj) : obj));
 }
 
 function injectSystemMessage(text) {
@@ -194,6 +199,12 @@ async function main() {
     return;
   }
 
+  if (isCodex) {
+    host = await import('../src/codex-host.mjs');
+    if (!payload.session_id) return emit({});
+    codexEvent = payload.hook_event_name;
+    payload = host.codexHookInput(payload);
+  }
   const eventName = String(payload.hookEventName || '');
   const conversationId =
     typeof payload.conversationId === 'string' ? payload.conversationId.trim() : '';
@@ -215,6 +226,7 @@ async function main() {
 
   const dataDir = resolveDataDir();
   const settings = readGovernanceSettings(dataDir, process.env.EXMIND_PORT || '');
+  if (isCodex && settings.mode === 'off' && toolName !== 'call_mcp_tool') return emit({});
   const nowIso = new Date().toISOString();
 
   // ── 1. SessionStart ──
@@ -305,7 +317,7 @@ async function main() {
             { ts: nowIso, event: eventName, toolName, mcpTarget, error: null },
           ].slice(-MAX_SESSION_EVENTS),
         }));
-        updateActiveSessionPointer(dataDir, conversationId, workspacePaths, nowIso);
+        if (!isCodex) updateActiveSessionPointer(dataDir, conversationId, workspacePaths, nowIso);
       }
 
       const existingArgs =
@@ -314,6 +326,10 @@ async function main() {
           : {};
       let mutated = false;
 
+      if (isCodex && mcpToolName === 'app_replay_outbox' && !existingArgs.conversationId) {
+        existingArgs.conversationId = conversationId;
+        mutated = true;
+      }
       if (AUTO_SESSION_TOOLS.has(mcpToolName)) {
         if (mcpToolName === 'open_mindmap') {
           if (
@@ -345,7 +361,7 @@ async function main() {
         if (
           (mcpToolName === 'bind_harness_session' ||
             mcpToolName === 'update_harness_todos') &&
-          resolvedTitle &&
+          resolvedTitle && (!isCodex || existingArgs.sessionId === conversationId) &&
           (typeof existingArgs.sessionTitle !== 'string' ||
             !existingArgs.sessionTitle.trim())
         ) {
@@ -456,12 +472,11 @@ async function main() {
       }
     }
 
-    emit({});
-    return;
+    if (!isCodex) return emit({});
   }
 
   // ── 4. PreInvocation ──
-  if (eventName === 'PreInvocation') {
+  if (eventName === 'PreInvocation' || (isCodex && eventName === 'PostToolUse')) {
     if (settings.mode === 'off') {
       emit({});
       return;

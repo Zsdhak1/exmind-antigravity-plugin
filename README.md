@@ -1,4 +1,9 @@
-# ExMind Antigravity Plugin
+# ExMind 插件
+
+- **Codex** 版本见 [Codex 安装与使用说明](CODEX.md)。在仓库根目录执行 `npm run install:codex` 即可安装预构建版本。
+- **Antigravity** 版本沿用下方安装方式。两个版本共享源码，分别构建到 `codex/dist/` 和 `dist/`。
+
+## ExMind Antigravity Plugin
 
 ExMind 思维导图 × Antigravity 插件：在 Antigravity 侧边栏提供交互式思维导图 / 大纲双模视图（MCP App），并通过 Hooks、Rules 与 Skill 打通 Agent 任务状态同步治理闭环。
 
@@ -41,7 +46,7 @@ npm run install:local
 # 构建 bridge.cjs 与单文件 sidebar.html
 npm run build
 
-# 运行全量验证套件（M1 / M2 / M3，共 12 项测试）
+# 运行全量验证套件（M1 / M2 / M3 与 Codex）
 npm test
 ```
 

@@ -23,7 +23,8 @@ import type {
   ViewState,
 } from './types.ts';
 
-const app = new App({ name: 'ExMind 导图', version: '0.3.0-m2' }, {});
+declare const __EXMIND_CODEX__: boolean;
+const app = new App({ name: 'ExMind 导图', version: __EXMIND_CODEX__ ? '0.1.3' : '0.3.0-m2' }, {});
 const root = document.getElementById('app') as HTMLDivElement;
 
 const toggleAuxPaneSchema = {
@@ -75,6 +76,16 @@ let sessionsList: SessionSummary[] = [];
 // ── Persistent DOM Shell (preserves SVG pan/zoom & input focus across updates) ──
 const shellEl = document.createElement('div');
 shellEl.className = 'shell';
+// The MCP SDK measures intrinsic document height. A 100vh shell alone
+// reports the host's small initial iframe height back to the host.
+function setCanvasMode(mode = 'inline') {
+  if (!__EXMIND_CODEX__) return;
+  shellEl.style.minHeight = mode === 'inline' ? '560px' : '';
+  document.body.style.height = mode === 'inline' ? 'auto' : '';
+  document.documentElement.style.overflowY = mode === 'inline' ? 'auto' : '';
+  document.body.style.overflowY = mode === 'inline' ? 'auto' : '';
+}
+setCanvasMode();
 
 const headerWrap = document.createElement('div');
 headerWrap.className = 'chrome';
@@ -360,6 +371,12 @@ function renderTopBar() {
   topBarEl.appendChild(refreshBtn);
 }
 
+const syncModes = {
+  gentle: { label: '自动提醒（推荐）', hint: '提醒助手更新任务进度，结束时提醒它汇报结果。' },
+  strict: { label: '强制检查', hint: '在已关联导图的工作区，首次修改代码前检查任务绑定。未绑定时暂停一次。' },
+  off: { label: '关闭提醒', hint: '不再提醒助手同步进度，你仍可手动更新任务。' },
+};
+
 function renderBindingBar() {
   const caps = app.getHostCapabilities();
   const canTools = Boolean(caps?.serverTools);
@@ -463,22 +480,22 @@ function renderBindingBar() {
 
   if (canTools) {
     const govSel = el('select', 'compact-select gov-select') as HTMLSelectElement;
-    govSel.title = '自动同步提醒强度';
+    const syncLabel = el('label', 'sync-label', '进度同步');
+    govSel.setAttribute('aria-label', '进度同步');
     govSel.disabled = busy;
     const currentMode = state.governance?.mode || 'gentle';
-    for (const [val, label] of [
-      ['gentle', '温和闭环'],
-      ['strict', '严格门禁'],
-      ['off', '仅手动'],
-    ] as const) {
+    syncLabel.title = syncModes[currentMode].hint;
+    for (const [val, { label, hint }] of Object.entries(syncModes)) {
       const opt = document.createElement('option');
       opt.value = val;
       opt.textContent = label;
+      opt.title = hint;
       if (val === currentMode) opt.selected = true;
       govSel.appendChild(opt);
     }
     govSel.onchange = () => void updateGovernanceMode(govSel.value as 'gentle' | 'strict' | 'off');
-    bindingBarEl.appendChild(govSel);
+    syncLabel.appendChild(govSel);
+    bindingBarEl.appendChild(syncLabel);
 
     const sessBtn = el('button', 'btn btn-xs', sessionPopoverOpen ? '收起会话' : `会话${state.sessionsCount ? ` (${state.sessionsCount})` : ''}`);
     sessBtn.type = 'button';
@@ -910,7 +927,7 @@ async function attachNodeContext(node: SnapshotNode) {
         {
           type: 'text',
           text: lines.join('\n'),
-          _meta: { 'com.google.antigravity/ui': { label, description: `nodeId=${node.id}` } },
+          ...(__EXMIND_CODEX__ ? {} : { _meta: { 'com.google.antigravity/ui': { label, description: `nodeId=${node.id}` } } }),
         },
       ],
     });
@@ -1090,6 +1107,10 @@ async function submitAddChild(parent: SnapshotNode, title: string, isTask: boole
 }
 
 async function openAttachmentInAuxPane(att: NodeAttachment) {
+  if (__EXMIND_CODEX__) {
+    showToast(att.localPath || att.name, 'ok');
+    return;
+  }
   const uri = att.localPath ? toFileUri(att.localPath) : null;
   if (!uri) {
     showToast('无法解析附件路径', 'warn');
@@ -1161,9 +1182,12 @@ async function updateGovernanceMode(mode: 'gentle' | 'strict' | 'off') {
     };
     if (sc.ok && sc.settings) {
       state = { ...state, governance: sc.settings };
-      const label = mode === 'gentle' ? '温和闭环' : mode === 'strict' ? '严格门禁' : '仅手动';
-      showToast(`已切换同步策略：${label}`, 'ok');
+      showToast(syncModes[mode].hint, 'ok');
+    } else {
+      showToast('进度同步设置未保存，请重试。', 'err');
     }
+  } catch {
+    showToast('进度同步设置未保存，请检查连接。', 'err');
   } finally {
     busy = false;
     render();
@@ -1262,6 +1286,7 @@ app.ontoolresult = (result) => {
 };
 
 app.onhostcontextchanged = (ctx) => {
+  if (ctx.displayMode) setCanvasMode(ctx.displayMode);
   if (ctx.theme) applyDocumentTheme(ctx.theme);
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
   render();
@@ -1271,6 +1296,7 @@ async function boot() {
   render();
   try {
     await app.connect();
+    setCanvasMode(app.getHostContext()?.displayMode);
     applyThemeFromContext();
     render();
     if (!state.snapshot && app.getHostCapabilities()?.serverTools) {

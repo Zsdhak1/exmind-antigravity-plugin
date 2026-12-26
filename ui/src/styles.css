@@ -170,8 +170,17 @@ body {
 .sheet-select {
   max-width: 96px;
 }
-.gov-select {
-  max-width: 80px;
+.sync-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--ex-text-secondary);
+  font-size: 11px;
+}
+.sync-label .gov-select {
+  max-width: 132px;
   height: 22px;
   font-size: 11px;
   padding: 0 6px;
@@ -242,6 +251,7 @@ body {
 /* ── Active Binding Bar ── */
 .binding-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
@@ -264,7 +274,7 @@ body {
 
 .binding-info {
   flex: 1;
-  min-width: 0;
+  min-width: 96px;
   display: flex;
   flex-direction: column;
   gap: 2px;

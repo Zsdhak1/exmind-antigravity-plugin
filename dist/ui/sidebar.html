@@ -177,8 +177,17 @@ body {
 .sheet-select {
   max-width: 96px;
 }
-.gov-select {
-  max-width: 80px;
+.sync-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--ex-text-secondary);
+  font-size: 11px;
+}
+.sync-label .gov-select {
+  max-width: 132px;
   height: 22px;
   font-size: 11px;
   padding: 0 6px;
@@ -249,6 +258,7 @@ body {
 /* ── Active Binding Bar ── */
 .binding-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
@@ -271,7 +281,7 @@ body {
 
 .binding-info {
   flex: 1;
-  min-width: 0;
+  min-width: 96px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -17369,7 +17379,7 @@ container holding the app. Specify either width or maxWidth, and either height o
   }
 
   // ui/src/main.ts
-  var app = new i({ name: "ExMind \u5BFC\u56FE", version: "0.3.0-m2" }, {});
+  var app = new i({ name: "ExMind \u5BFC\u56FE", version: false ? "0.1.3" : "0.3.0-m2" }, {});
   var root = document.getElementById("app");
   var toggleAuxPaneSchema = {
     safeParse(data) {
@@ -17413,6 +17423,14 @@ container holding the app. Specify either width or maxWidth, and either height o
   var sessionsList = [];
   var shellEl = document.createElement("div");
   shellEl.className = "shell";
+  function setCanvasMode(mode = "inline") {
+    if (true) return;
+    shellEl.style.minHeight = mode === "inline" ? "560px" : "";
+    document.body.style.height = mode === "inline" ? "auto" : "";
+    document.documentElement.style.overflowY = mode === "inline" ? "auto" : "";
+    document.body.style.overflowY = mode === "inline" ? "auto" : "";
+  }
+  setCanvasMode();
   var headerWrap = document.createElement("div");
   headerWrap.className = "chrome";
   var topBarEl = document.createElement("div");
@@ -17640,6 +17658,11 @@ container holding the app. Specify either width or maxWidth, and either height o
     refreshBtn.onclick = () => void refreshState();
     topBarEl.appendChild(refreshBtn);
   }
+  var syncModes = {
+    gentle: { label: "\u81EA\u52A8\u63D0\u9192\uFF08\u63A8\u8350\uFF09", hint: "\u63D0\u9192\u52A9\u624B\u66F4\u65B0\u4EFB\u52A1\u8FDB\u5EA6\uFF0C\u7ED3\u675F\u65F6\u63D0\u9192\u5B83\u6C47\u62A5\u7ED3\u679C\u3002" },
+    strict: { label: "\u5F3A\u5236\u68C0\u67E5", hint: "\u5728\u5DF2\u5173\u8054\u5BFC\u56FE\u7684\u5DE5\u4F5C\u533A\uFF0C\u9996\u6B21\u4FEE\u6539\u4EE3\u7801\u524D\u68C0\u67E5\u4EFB\u52A1\u7ED1\u5B9A\u3002\u672A\u7ED1\u5B9A\u65F6\u6682\u505C\u4E00\u6B21\u3002" },
+    off: { label: "\u5173\u95ED\u63D0\u9192", hint: "\u4E0D\u518D\u63D0\u9192\u52A9\u624B\u540C\u6B65\u8FDB\u5EA6\uFF0C\u4F60\u4ECD\u53EF\u624B\u52A8\u66F4\u65B0\u4EFB\u52A1\u3002" }
+  };
   function renderBindingBar() {
     const caps = app.getHostCapabilities();
     const canTools = Boolean(caps?.serverTools);
@@ -17728,22 +17751,22 @@ container holding the app. Specify either width or maxWidth, and either height o
     }
     if (canTools) {
       const govSel = el2("select", "compact-select gov-select");
-      govSel.title = "\u81EA\u52A8\u540C\u6B65\u63D0\u9192\u5F3A\u5EA6";
+      const syncLabel = el2("label", "sync-label", "\u8FDB\u5EA6\u540C\u6B65");
+      govSel.setAttribute("aria-label", "\u8FDB\u5EA6\u540C\u6B65");
       govSel.disabled = busy;
       const currentMode = state.governance?.mode || "gentle";
-      for (const [val, label] of [
-        ["gentle", "\u6E29\u548C\u95ED\u73AF"],
-        ["strict", "\u4E25\u683C\u95E8\u7981"],
-        ["off", "\u4EC5\u624B\u52A8"]
-      ]) {
+      syncLabel.title = syncModes[currentMode].hint;
+      for (const [val, { label, hint }] of Object.entries(syncModes)) {
         const opt = document.createElement("option");
         opt.value = val;
         opt.textContent = label;
+        opt.title = hint;
         if (val === currentMode) opt.selected = true;
         govSel.appendChild(opt);
       }
       govSel.onchange = () => void updateGovernanceMode(govSel.value);
-      bindingBarEl.appendChild(govSel);
+      syncLabel.appendChild(govSel);
+      bindingBarEl.appendChild(syncLabel);
       const sessBtn = el2("button", "btn btn-xs", sessionPopoverOpen ? "\u6536\u8D77\u4F1A\u8BDD" : `\u4F1A\u8BDD${state.sessionsCount ? ` (${state.sessionsCount})` : ""}`);
       sessBtn.type = "button";
       sessBtn.onclick = () => void toggleSessionPopover();
@@ -18161,7 +18184,7 @@ container holding the app. Specify either width or maxWidth, and either height o
           {
             type: "text",
             text: lines.join("\n"),
-            _meta: { "com.google.antigravity/ui": { label, description: `nodeId=${node.id}` } }
+            ...false ? {} : { _meta: { "com.google.antigravity/ui": { label, description: `nodeId=${node.id}` } } }
           }
         ]
       });
@@ -18329,6 +18352,10 @@ container holding the app. Specify either width or maxWidth, and either height o
     }
   }
   async function openAttachmentInAuxPane(att) {
+    if (false) {
+      showToast(att.localPath || att.name, "ok");
+      return;
+    }
     const uri = att.localPath ? toFileUri(att.localPath) : null;
     if (!uri) {
       showToast("\u65E0\u6CD5\u89E3\u6790\u9644\u4EF6\u8DEF\u5F84", "warn");
@@ -18390,9 +18417,12 @@ container holding the app. Specify either width or maxWidth, and either height o
       const sc = res.structuredContent || {};
       if (sc.ok && sc.settings) {
         state = { ...state, governance: sc.settings };
-        const label = mode === "gentle" ? "\u6E29\u548C\u95ED\u73AF" : mode === "strict" ? "\u4E25\u683C\u95E8\u7981" : "\u4EC5\u624B\u52A8";
-        showToast(`\u5DF2\u5207\u6362\u540C\u6B65\u7B56\u7565\uFF1A${label}`, "ok");
+        showToast(syncModes[mode].hint, "ok");
+      } else {
+        showToast("\u8FDB\u5EA6\u540C\u6B65\u8BBE\u7F6E\u672A\u4FDD\u5B58\uFF0C\u8BF7\u91CD\u8BD5\u3002", "err");
       }
+    } catch {
+      showToast("\u8FDB\u5EA6\u540C\u6B65\u8BBE\u7F6E\u672A\u4FDD\u5B58\uFF0C\u8BF7\u68C0\u67E5\u8FDE\u63A5\u3002", "err");
     } finally {
       busy = false;
       render();
@@ -18478,6 +18508,7 @@ container holding the app. Specify either width or maxWidth, and either height o
     }
   };
   app.onhostcontextchanged = (ctx) => {
+    if (ctx.displayMode) setCanvasMode(ctx.displayMode);
     if (ctx.theme) kQ(ctx.theme);
     if (ctx.styles?.variables) bQ(ctx.styles.variables);
     render();
@@ -18486,6 +18517,7 @@ container holding the app. Specify either width or maxWidth, and either height o
     render();
     try {
       await app.connect();
+      setCanvasMode(app.getHostContext()?.displayMode);
       applyThemeFromContext();
       render();
       if (!state.snapshot && app.getHostCapabilities()?.serverTools) {

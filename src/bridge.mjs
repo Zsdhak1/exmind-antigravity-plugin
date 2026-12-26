@@ -6,6 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import {
   CallToolRequestSchema,
   ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema,
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
@@ -13,8 +14,11 @@ import { createConversationTitleResolver } from './conversation-title.mjs';
 import { createExMindClient, resolveDefaultExMindDataDir } from './exmind-client.mjs';
 import { createStateStore } from './state-store.mjs';
 
-const PLUGIN_VERSION = '0.4.0-m3';
-const APP_URI = 'ui://exmind/sidebar.html';
+import { codexDataDir, outlineText } from './codex-host.mjs';
+
+const isCodex = typeof __EXMIND_CODEX__ !== 'undefined' && __EXMIND_CODEX__;
+const PLUGIN_VERSION = isCodex ? '0.1.3' : '0.4.0-m3';
+const APP_URI = isCodex ? `ui://exmind/${PLUGIN_VERSION}/sidebar.html` : 'ui://exmind/sidebar.html';
 const APP_MIME_TYPE = 'text/html;profile=mcp-app';
 const PREVIEW_NODE_LIMIT = 150;
 
@@ -41,6 +45,7 @@ function parseArgs(argv) {
     }
   }
 
+  if (!dataDir && isCodex) dataDir = codexDataDir();
   if (!dataDir) {
     dataDir = (process.env.PLUGIN_DATA || '').trim() || join(tmpdir(), 'exmind-antigravity');
   }
@@ -58,13 +63,13 @@ const titleResolver = createConversationTitleResolver({ dataDir });
 
 async function resolveSessionTitleFor(conversationId, explicitTitle = '') {
   const cleanExplicit = typeof explicitTitle === 'string' ? explicitTitle.trim() : '';
-  if (cleanExplicit) {
+  if (cleanExplicit && !isCodex) {
     titleResolver.seed(conversationId, cleanExplicit);
     return cleanExplicit;
   }
   if (!conversationId) return '';
   const session = store.getSessionState(conversationId);
-  return await titleResolver.resolve(conversationId, session?.sessionTitle || '', {
+  return await titleResolver.resolve(conversationId, cleanExplicit || session?.sessionTitle || '', {
     transcriptPath: session?.transcriptPath || '',
     artifactDirectoryPath: session?.artifactDirectoryPath || '',
   });
@@ -79,7 +84,7 @@ function readSidebarHtml() {
 function resolveConversationId(explicitId) {
   const clean = typeof explicitId === 'string' ? explicitId.trim() : '';
   if (clean) return clean;
-  return store.getActiveSession()?.conversationId || '';
+  return isCodex ? '' : store.getActiveSession()?.conversationId || '';
 }
 
 function resolveTargetFromSession(args) {
@@ -129,7 +134,7 @@ function persistSyncedBinding(sessionId, toolName, args, res, { syncAction = too
 async function resolveBindingContext({ conversationId, projectId, sheetId }) {
   const resolvedConvId = resolveConversationId(conversationId);
   const session = resolvedConvId ? store.getSessionState(resolvedConvId) : null;
-  const workspacePath = session?.workspacePaths?.[0] || store.getActiveSession()?.workspacePaths?.[0] || '';
+  const workspacePath = session?.workspacePaths?.[0] || (isCodex ? '' : store.getActiveSession()?.workspacePaths?.[0]) || '';
   const wsDefault = workspacePath ? store.getWorkspaceDefault(workspacePath) : null;
 
   let bindingMode = 'preview_unbound';
@@ -285,14 +290,14 @@ async function buildViewState({ conversationId, projectId, sheetId, sinceRevisio
 
 function asToolResponse(payload, isError = false) {
   return {
-    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+    content: [{ type: 'text', text: isCodex && payload?.snapshot ? outlineText(payload) : JSON.stringify(payload, null, 2) }],
     structuredContent: payload,
     ...(isError ? { isError: true } : {}),
   };
 }
 
 function toolDefinitions() {
-  return [
+  const tools = [
     {
       name: 'open_mindmap',
       title: 'ExMind 导图',
@@ -654,17 +659,47 @@ function toolDefinitions() {
       _meta: { ui: { visibility: ['app'] } },
     },
   ];
+  if (isCodex) {
+    for (const tool of tools) {
+      if (tool.name === 'open_mindmap') {
+        tool._meta = { ui: { resourceUri: APP_URI }, 'openai/outputTemplate': APP_URI };
+        tool.description = '查看 ExMind 交互导图或文字大纲，包含节点编号与进度。';
+      }
+      if (tool.name === 'bind_harness_session') {
+        delete tool.inputSchema.required;
+        tool.inputSchema.properties.harnessName = { type: 'string', const: 'Codex' };
+      }
+      if (tool.name === 'app_replay_outbox') delete tool.inputSchema.required;
+      if (tool.inputSchema.properties?.sessionTitle) {
+        tool.inputSchema.properties.sessionTitle.description = '自动读取 Codex 对话标题。请留空，任务描述请填入 summary。';
+      }
+      if (['app_replay_outbox', 'app_set_workspace_default'].includes(tool.name)) {
+        tool._meta.ui.visibility = ['model', 'app'];
+        tool.title = tool.title.replace('（仅 UI）', '');
+      }
+      tool.description = tool.description.replace('Antigravity', 'Codex').replace('PLUGIN_DATA', '本地插件目录');
+    }
+  }
+  return tools;
 }
 
 async function handleProxiedWrite(toolName, rawArgs) {
+  if (isCodex && toolName !== 'add_child_nodes') {
+    if (!String(rawArgs.sessionId || '').trim()) {
+      return asToolResponse({ ok: false, code: 'SESSION_REQUIRED', error: '请信任 ExMind 钩子或提供当前 Codex sessionId。' }, true);
+    }
+    if (toolName === 'bind_harness_session' || toolName === 'update_harness_todos') {
+      rawArgs = { ...rawArgs, harnessName: 'Codex' };
+    }
+  }
   const resolvedArgs = resolveTargetFromSession(rawArgs);
   const sessionId = resolveConversationId(resolvedArgs.sessionId);
   if (
     (toolName === 'bind_harness_session' || toolName === 'update_harness_todos') &&
     sessionId &&
-    (typeof resolvedArgs.sessionTitle !== 'string' || !resolvedArgs.sessionTitle.trim())
+    (isCodex || typeof resolvedArgs.sessionTitle !== 'string' || !resolvedArgs.sessionTitle.trim())
   ) {
-    const autoTitle = await resolveSessionTitleFor(sessionId);
+    const autoTitle = await resolveSessionTitleFor(sessionId, resolvedArgs.sessionTitle);
     if (autoTitle) resolvedArgs.sessionTitle = autoTitle;
   }
   const res = await exmind.callMcpTool(toolName, resolvedArgs);
@@ -817,6 +852,7 @@ const toolHandlers = {
 
   app_replay_outbox: async (rawArgs) => {
     const conversationId = String(rawArgs.conversationId || '').trim();
+    if (isCodex && !conversationId) return asToolResponse({ ok: false, code: 'SESSION_REQUIRED' }, true);
     const entries = store.getOutbox(conversationId);
     if (entries.length === 0) {
       return asToolResponse({ ok: true, replayedCount: 0, remainingCount: 0, entries: [] });
@@ -830,6 +866,10 @@ const toolHandlers = {
         rawArgs.forceTakeover && entry.toolName === 'bind_harness_session'
           ? { ...entry.args, forceTakeover: true }
           : entry.args;
+      if (isCodex && ['bind_harness_session', 'update_harness_todos'].includes(entry.toolName)) {
+        const title = await resolveSessionTitleFor(replayArgs.sessionId || conversationId, replayArgs.sessionTitle);
+        if (title) replayArgs.sessionTitle = title;
+      }
       const res = await exmind.callMcpTool(entry.toolName, replayArgs);
       if (res.ok !== false) {
         replayedCount += 1;
@@ -870,14 +910,14 @@ const toolHandlers = {
     const sessions = store.listSessions();
     const enriched = await Promise.all(
       sessions.map(async (s, idx) => {
-        if (s.sessionTitle || idx >= 10) return s;
+        if (!isCodex && (s.sessionTitle || idx >= 10)) return s;
         const resolved = await resolveSessionTitleFor(s.conversationId, '');
         return resolved ? { ...s, sessionTitle: resolved } : s;
       }),
     );
     return asToolResponse({
       ok: true,
-      activeConversationId: store.getActiveSession()?.conversationId || '',
+      activeConversationId: resolveConversationId(),
       sessions: enriched,
     });
   },
@@ -893,7 +933,7 @@ const toolHandlers = {
       ...(rawArgs.projectId ? { projectId: rawArgs.projectId } : {}),
       ...(rawArgs.sheetId ? { sheetId: rawArgs.sheetId } : {}),
       nodeId,
-      harnessName: 'Antigravity',
+      harnessName: isCodex ? 'Codex' : 'Antigravity',
       sessionId: conversationId,
       ...(sessionTitle ? { sessionTitle } : {}),
       ...(rawArgs.workspacePath ? { workspacePath: rawArgs.workspacePath } : {}),
@@ -1017,12 +1057,14 @@ const server = new Server(
   { capabilities: { tools: {}, resources: {} } },
 );
 
+server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
+
 server.setRequestHandler(ListResourcesRequestSchema, async () => ({
   resources: [
     {
       uri: APP_URI,
       name: 'ExMind Sidebar Mind Map',
-      description: 'ExMind Antigravity 侧边栏思维导图与任务状态协同视图。',
+      description: isCodex ? 'ExMind Codex 思维导图与任务进度' : 'ExMind Antigravity 侧边栏思维导图与任务状态协同视图。',
       mimeType: APP_MIME_TYPE,
       _meta: { ui: { prefersBorder: false } },
     },

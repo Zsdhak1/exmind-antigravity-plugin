@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "exmind": {
+      "command": "node",
+      "args": [
+        "dist/bridge.cjs"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "CODEX_HOME",
+        "EXMIND_PORT",
+        "EXMIND_DATA_DIR",
+        "EXMIND_CODEX_DATA"
+      ]
+    }
+  }
+}

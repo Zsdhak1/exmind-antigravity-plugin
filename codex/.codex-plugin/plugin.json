@@ -1,0 +1,17 @@
+{
+  "name": "exmind",
+  "version": "0.1.3",
+  "description": "在 Codex 中查看 ExMind 导图、绑定会话并同步任务进度。",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "ExMind 思维导图",
+    "shortDescription": "查看思维导图，跟踪任务和待办进度",
+    "category": "Productivity",
+    "defaultPrompt": [
+      "查看当前 ExMind 导图和任务进度",
+      "将当前 Codex 会话绑定到 ExMind 节点"
+    ]
+  }
+}

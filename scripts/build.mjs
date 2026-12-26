@@ -5,16 +5,36 @@ import esbuild from 'esbuild';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = resolve(__dirname, '..');
-const distDir = join(pluginRoot, 'dist');
+const codex = process.argv.includes('--codex');
+const distDir = join(pluginRoot, codex ? 'codex/dist' : 'dist');
+const define = { __EXMIND_CODEX__: String(codex) };
+const plugins = codex ? [{
+  name: 'codex-titles',
+  setup(build) {
+    build.onResolve({ filter: /conversation-title[.]mjs$/ }, () => ({
+      path: join(pluginRoot, 'src/codex-title.mjs'),
+    }));
+  },
+}] : [];
 const distUiDir = join(distDir, 'ui');
 
 mkdirSync(distUiDir, { recursive: true });
+
+if (codex) {
+  await esbuild.build({
+    entryPoints: [join(pluginRoot, 'hooks/exmind-hook.mjs')],
+    outfile: join(distDir, 'hook.cjs'),
+    platform: 'node', format: 'cjs', bundle: true, target: 'node20', define, plugins,
+  });
+}
 
 // 1. Bundle Bridge MCP Server as standalone CommonJS file for reliable __dirname & Node runtime.
 const bridgeOut = join(distDir, 'bridge.cjs');
 await esbuild.build({
   entryPoints: [join(pluginRoot, 'src', 'bridge.mjs')],
   outfile: bridgeOut,
+  define,
+  plugins,
   bundle: true,
   platform: 'node',
   format: 'cjs',
@@ -27,6 +47,8 @@ const uiResult = await esbuild.build({
   entryPoints: [join(pluginRoot, 'ui', 'src', 'main.ts')],
   bundle: true,
   write: false,
+  define,
+  minifySyntax: codex,
   platform: 'browser',
   format: 'iife',
   target: 'es2022',
@@ -57,5 +79,5 @@ const uiOut = join(distUiDir, 'sidebar.html');
 writeFileSync(uiOut, html, 'utf8');
 
 console.log(`Build OK:`);
-console.log(`  - dist/bridge.cjs`);
-console.log(`  - dist/ui/sidebar.html (${(htmlBytes / 1024).toFixed(1)} KiB)`);
+console.log(`  - ${bridgeOut}`);
+console.log(`  - ${uiOut} (${(htmlBytes / 1024).toFixed(1)} KiB)`);
